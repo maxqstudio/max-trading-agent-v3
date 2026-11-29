@@ -174,8 +174,6 @@ export interface LiveStateSnapshot {
   kill_reason?: string;
   live_trading_enabled?: boolean;
   entry_block_reason?: string | null;
-  supervisor?: SupervisorStatus;
-  llm?: LLMBrief;
   paper?: PaperBook;
   hard_guard?: {
     ea_version?: string;
@@ -207,53 +205,6 @@ export interface PaperBook {
   equity: number;
   positions: PaperPosition[];
   books?: Record<string, { label: string; equity: number; positions: PaperPosition[] }>;
-}
-
-export interface SupervisorLast {
-  decision?: 'APPROVE' | 'REDUCE' | 'REJECT';
-  size_multiplier?: number;
-  reason?: string;
-  provider?: string;
-  latency_ms?: number;
-  error?: string;
-  ts_ms?: number;
-  symbol?: string;
-}
-
-export interface SymbolBrief {
-  bias: 'LONG_ONLY' | 'SHORT_ONLY' | 'BOTH' | 'FLAT';
-  risk_multiplier: number;
-  avoid_strategies: string[];
-  note: string;
-}
-
-export interface SupervisorStatus {
-  active: boolean;
-  enabled: boolean;
-  mode?: 'periodic' | 'hybrid' | 'per_trade';
-  brief_interval_min?: number;
-  brief_updated_ts?: number;
-  brief_summary?: string;
-  brief?: Record<string, SymbolBrief>;
-  timeout_s: number;
-  daily_budget_usd: number;
-  spent_today_usd: number;
-  calls: number;
-  approve: number;
-  reduce: number;
-  reject: number;
-  unavailable: number;
-  last: SupervisorLast;
-}
-
-export interface LLMBrief {
-  enabled: boolean;
-  provider: string;
-  label: string;
-  model: string;
-  fast_model: string;
-  fallbacks: string[];
-  total_cost_usd: number;
 }
 
 export interface TradeRecord {

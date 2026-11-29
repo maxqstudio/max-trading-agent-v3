@@ -1,7 +1,7 @@
 """Detailed Performance Report API for Live, Paper, and Shadow Challenger books.
 
 Provides institutional-grade KPIs, Monte Carlo stress metrics, execution/excursion forensics,
-live-vs-OOS decay diagnostics, live ML confidence buckets, AI Supervisor veto impact, and
+live-vs-OOS decay diagnostics, live ML confidence buckets, and
 breakdowns by symbol, strategy, market regime, and exit reason, plus Markdown export.
 """
 
@@ -30,9 +30,9 @@ from backend.evolution.monte_carlo import run_monte_carlo_stress
 BOOK_LABELS: dict[str, str] = {
     "PAPER": "Paper · Normal (AI Supervised)",
     "HITRUN": "Paper · Hit & Run (AI Supervised)",
-    "RAW": "Paper · No Veto (Normal)",
-    "RAW_HITRUN": "Paper · No Veto (Hit & Run)",
-    "SHADOW": "Challenger · AI Veto",
+    "RAW": "Paper · Raw (Normal)",
+    "RAW_HITRUN": "Paper · Raw (Hit & Run)",
+    "SHADOW": "Challenger · Filtered",
     "SHADOW_RAW": "Challenger · Raw",
     "LIVE": "MT5 Account (Demo / Live)",
     "ALL_PAPER": "All Paper Books Combined",
@@ -350,7 +350,7 @@ def register_report_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
             ("HITRUN", PAPER_LABELS["hitrun"]),
             ("RAW", PAPER_LABELS["raw"]),
             ("RAW_HITRUN", PAPER_LABELS["raw_hitrun"]),
-            ("SHADOW", "Challenger (AI Veto)"),
+            ("SHADOW", "Challenger (Filtered)"),
             ("SHADOW_RAW", "Challenger (Raw)"),
             ("LIVE", "MT5 Account"),
         ):
@@ -399,7 +399,6 @@ def register_report_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
             "by_regime": _breakdown(trades, lambda t: t.regime.value, start_eq),
             "by_exit": _breakdown(trades, lambda t: t.exit_reason, start_eq),
             "ml_buckets": _ml_live_buckets(trades),
-            "veto_scoreboard": orch.veto_scoreboard(),
             "oos_benchmark": oos_ref,
         }
         report["markdown_report"] = _build_markdown(report)

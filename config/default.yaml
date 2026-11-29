@@ -170,7 +170,7 @@ filters:
 
 # AI Supervisor veto layer (needs an LLM provider in .env; without one it is simply off)
 supervisor:
-  enabled: true
+  enabled: false
   mode: "periodic"          # periodic = 0ms desk brief every N min (no M1 stale drift) | hybrid | per_trade
   brief_interval_min: 15
   timeout_s: 6.0            # M1 scalping: answer must come back fast

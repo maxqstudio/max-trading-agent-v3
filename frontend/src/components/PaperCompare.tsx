@@ -41,7 +41,6 @@ interface Compare {
   ai_cost_today_usd: number;
   note: string;
   learning: { adaptive: boolean; min_samples: number; groups: Group[] };
-  veto?: { verdict: string; trades: number; win_rate: number; avg_r: number; net_pnl: number }[];
   hitrun_learning?: {
     adaptive: boolean;
     min_samples: number;
@@ -58,12 +57,6 @@ const COLOR: Record<string, string> = {
   shadow: '#8B5CF6',
   shadow_raw: '#A3E635',
   mt5: '#3B82F6',
-};
-const VERDICT: Record<string, string> = {
-  APPROVE: 'Approved by AI Supervisor',
-  REDUCE: 'Reduced by AI Supervisor',
-  REJECT: 'Rejected by AI Supervisor',
-  NONE: 'Not reviewed',
 };
 const groupLabel = (k: string) => k.split(' · ').map((part) => human(part)).join(' · ');
 const money = (v: number) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
@@ -120,9 +113,6 @@ export const PaperCompare: React.FC = () => {
   };
 
   const paper = data?.rows.filter((r) => r.book === 'normal' || r.book === 'hitrun') ?? [];
-  const veto = data?.veto ?? [];
-  const rej = veto.find((v) => v.verdict === 'REJECT');
-  const ok = veto.find((v) => v.verdict === 'APPROVE');
   const best =
     paper.length === 2 && paper.every((r) => r.trades > 0) ? (paper[0].net_pnl >= paper[1].net_pnl ? paper[0].book : paper[1].book) : null;
   const groups = (data?.learning.groups ?? []).filter((g) => g.normal_n + g.hitrun_n > 0);
@@ -173,7 +163,7 @@ export const PaperCompare: React.FC = () => {
           <tbody className="divide-y divide-[#1F2D45] mono">
             {[
               { title: 'Paper · AI Supervised & Filtered', items: (data?.rows ?? []).filter((r) => r.book === 'normal' || r.book === 'hitrun') },
-              { title: 'Paper · No Veto (Raw Market Baseline)', items: (data?.rows ?? []).filter((r) => r.book === 'raw' || r.book === 'raw_hitrun') },
+              { title: 'Paper · Raw (Raw Market Baseline)', items: (data?.rows ?? []).filter((r) => r.book === 'raw' || r.book === 'raw_hitrun') },
               { title: 'Evolution · Challenger Arena', items: data?.challengers ?? [] },
               { title: 'Broker Account', items: (data?.rows ?? []).filter((r) => r.book === 'mt5') },
             ]
@@ -221,51 +211,6 @@ export const PaperCompare: React.FC = () => {
             ) : null}
           </tbody>
         </table>
-      </div>
-
-      <div className="px-3 py-2 border-t border-[#1F2D45] text-xs space-y-2">
-        <div className="font-bold flex items-center gap-1.5">
-          <Brain className="w-3.5 h-3.5 text-[#14B8A6]" /> AI Supervisor veto accuracy (from the No Veto book)
-        </div>
-        <p className="text-[#8A9BB5]">
-          The No Veto book opens every setup that passed risk, including the ones AI Supervisor rejected. The bandit and RL exit learn from this
-          book's market results, never from AI Supervisor's decisions. This table only scores the veto: if rejected setups do worse, the veto helps.
-        </p>
-        {veto.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#1F2D45] text-[#8A9BB5]">
-                  <th className="py-1 px-2">Decision</th>
-                  <th className="py-1 px-2 text-right">Trade</th>
-                  <th className="py-1 px-2 text-right">Win rate</th>
-                  <th className="py-1 px-2 text-right">Avg R</th>
-                  <th className="py-1 px-2 text-right">Net</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#1F2D45] mono">
-                {veto.map((v) => (
-                  <tr key={v.verdict}>
-                    <td className="py-1 px-2 font-sans font-bold">{VERDICT[v.verdict] ?? v.verdict}</td>
-                    <td className="py-1 px-2 text-right">{v.trades}</td>
-                    <td className="py-1 px-2 text-right">{v.win_rate.toFixed(1)}%</td>
-                    <td className="py-1 px-2 text-right">{signed(v.avg_r)}</td>
-                    <td className={`py-1 px-2 text-right font-bold ${v.net_pnl >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{money(v.net_pnl)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {rej && ok ? (
-              <p className="mt-1 font-bold" style={{ color: rej.avg_r < ok.avg_r ? '#10B981' : '#F59E0B' }}>
-                {rej.avg_r < ok.avg_r
-                  ? `The veto helps: rejected setups average ${signed(rej.avg_r)}R, approved ones ${signed(ok.avg_r)}R.`
-                  : `The veto has not helped yet: rejected setups average ${signed(rej.avg_r)}R, approved ones ${signed(ok.avg_r)}R.`}
-              </p>
-            ) : null}
-          </div>
-        ) : (
-          <p className="text-[#8A9BB5]">No closed No Veto trades yet.</p>
-        )}
       </div>
 
       <div className="px-3 py-2 border-t border-[#1F2D45] text-xs space-y-2">
@@ -329,7 +274,7 @@ export const PaperCompare: React.FC = () => {
             <Brain className="w-3.5 h-3.5 text-[#EC4899]" /> Hit &amp; Run stop learning
           </div>
           <p className="text-[#8A9BB5]">
-            Every setup in the No Veto book is followed by ghost trades with different stop distances and time stops, all with the same
+            Every setup in the Raw book is followed by ghost trades with different stop distances and time stops, all with the same
             money cap. Default: {data.hitrun_learning.default}. A different setting is used only after {data.hitrun_learning.min_samples}{' '}
             ghost trades each and a clear edge{data.hitrun_learning.adaptive ? '' : ' (learning is off in Setup)'}.
           </p>

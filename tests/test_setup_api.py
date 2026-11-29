@@ -46,34 +46,21 @@ def test_setup_requires_control_token(client):
     assert c.get("/api/setup", headers={"X-Control-Token": "wrong" * 6}).status_code == 401
 
 
-def test_save_key_is_masked_and_written_only_to_env(client):
+def test_retired_llm_endpoints_cannot_write_credentials_or_enable_review(client):
     c, env_path, orch = client
-    r = c.put("/api/setup/llm", json={"chain": ["anthropic", "gemini"], "providers": {
-        "anthropic": {"api_key": SECRET, "model": "claude-opus-5-5", "fallback_models": ["claude-sonnet-5-5"]}}})
-    assert r.status_code == 200, r.text
-    assert SECRET not in r.text
-    text = env_path.read_text()
-    assert f"ANTHROPIC_API_KEY={SECRET}" in text
-    assert "LLM_PROVIDER_CHAIN=anthropic,gemini" in text
-    assert "ANTHROPIC_FALLBACK_MODELS=claude-sonnet-5-5" in text
-    assert "# my comment" in text and "ALLOW_LIVE_TRADING=false" in text
-    got = c.get("/api/setup").json()
-    assert SECRET not in str(got)
-    anth = next(p for p in got["llm"]["providers"] if p["name"] == "anthropic")
-    assert anth["api_key_masked"] == "..." + SECRET[-4:]
-    assert anth["fallback_models"] == ["claude-sonnet-5-5"]
-    assert got["llm"]["chain"] == ["anthropic", "gemini"]
-    # router reloaded in place
-    assert [r.name for r in orch.llm.active] == ["anthropic"]
-
-
-def test_blank_key_keeps_existing_and_clear_removes(client):
-    c, env_path, _ = client
-    c.put("/api/setup/llm", json={"chain": ["anthropic"], "providers": {"anthropic": {"api_key": SECRET}}})
-    c.put("/api/setup/llm", json={"chain": ["anthropic"], "providers": {"anthropic": {"api_key": ""}}})
-    assert SECRET in env_path.read_text()
-    c.put("/api/setup/llm", json={"chain": ["anthropic"], "providers": {"anthropic": {"clear_key": True}}})
-    assert "ANTHROPIC_API_KEY" not in env_path.read_text()
+    before = env_path.read_bytes()
+    for route, method in (
+        ("/api/setup/llm", "PUT"), ("/api/setup/llm/test", "POST"),
+        ("/api/setup/llm/models", "POST"), ("/api/setup/supervisor", "PUT"),
+        ("/api/setup/supervisor/brief", "POST"), ("/api/llm/status", "GET"),
+        ("/api/llm/test", "POST"),
+    ):
+        assert c.request(method, route).status_code == 404
+    assert env_path.read_bytes() == before
+    setup = c.get("/api/setup").json()
+    assert "llm" not in setup and "supervisor" not in setup
+    assert {"mt5", "safety", "costs", "hit_run", "filters"} <= set(setup)
+    assert not hasattr(orch, "llm") and not hasattr(orch, "supervisor")
 
 
 def test_live_trading_and_tokens_cannot_be_written(tmp_path: Path):
@@ -85,22 +72,6 @@ def test_live_trading_and_tokens_cannot_be_written(tmp_path: Path):
     with pytest.raises(EnvWriteError):
         update_env_file(p, {"ANTHROPIC_MODEL": "x\nALLOW_LIVE_TRADING=true"})
     assert p.read_text() == "ALLOW_LIVE_TRADING=false\n"
-
-
-def test_unknown_provider_rejected(client):
-    c, _, _ = client
-    assert c.put("/api/setup/llm", json={"chain": ["evil"]}).status_code == 400
-
-
-def test_supervisor_settings_saved_to_local_yaml(client, tmp_path: Path):
-    c, _, orch = client
-    r = c.put("/api/setup/supervisor", json={"timeout_s": 4, "daily_budget_usd": 2.5, "on_unavailable": "allow"})
-    assert r.status_code == 200, r.text
-    assert orch.supervisor.settings.timeout_s == 4
-    assert orch.supervisor.settings.on_unavailable == "allow"
-    local = (tmp_path / "config" / "local.yaml").read_text()
-    assert "daily_budget_usd: 2.5" in local
-    assert c.put("/api/setup/supervisor", json={"timeout_s": 999}).status_code == 422
 
 
 def test_local_yaml_cannot_set_trading_mode(tmp_path: Path):
@@ -228,28 +199,3 @@ def test_filters_setup_api(client):
     assert orch.shields.config.news_blackout_enabled is False  # live shields see the change
     assert c.put("/api/setup/filters", json={"htf_mode": "maybe"}).status_code == 422
     assert c.put("/api/setup/filters", json={"blocked_sessions": ["mars"]}).status_code == 422
-
-
-def test_put_setup_llm_saves_cross_provider_main_and_fast_chains(client):
-    c, env_path, orch = client
-    r = c.put(
-        "/api/setup/llm",
-        json={
-            "chain": ["openai", "gemini"],
-            "main_chain": ["openai:gpt-6-luna", "gemini:gemini-2.5-pro"],
-            "fast_chain": ["gemini:gemini-3.5-flash-lite", "openai:gpt-5-mini"],
-            "providers": {
-                "openai": {"api_key": "sk-test-openai-12345678"},
-                "gemini": {"api_key": "AIza-test-gemini-12345678"},
-            },
-        },
-    )
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["llm"]["main_chain"] == ["openai:gpt-6-luna", "gemini:gemini-2.5-pro"]
-    assert body["llm"]["fast_chain"] == ["gemini:gemini-3.5-flash-lite", "openai:gpt-5-mini"]
-    env_text = env_path.read_text(encoding="utf-8")
-    assert "LLM_MAIN_CHAIN=openai:gpt-6-luna,gemini:gemini-2.5-pro" in env_text
-    assert "LLM_FAST_CHAIN=gemini:gemini-3.5-flash-lite,openai:gpt-5-mini" in env_text
-    assert [(p.name, p.model) for p in orch.llm.active_main] == [("openai", "gpt-6-luna"), ("gemini", "gemini-2.5-pro")]
-    assert [(p.name, p.fast_model) for p in orch.llm.active_fast] == [("gemini", "gemini-3.5-flash-lite"), ("openai", "gpt-5-mini")]

@@ -49,7 +49,7 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
     @api.get("/paper/compare")
     async def compare() -> dict[str, Any]:
         start = orch.config.paper.start_equity
-        ai_cost = orch.supervisor.status().get("spent_today_usd", 0.0)
+        ai_cost = 0.0  # no external AI calls in Lite runtime
         rows = []
         for name, version in PAPER_BOOKS.items():
             book = orch.paper_books[name]
@@ -75,7 +75,7 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
         challengers = [
             {
                 "book": "shadow",
-                "label": "Challenger (AI Veto)",
+                "label": "Challenger (Filtered)",
                 "equity": orch.shadow_equity,
                 "open_positions": len(orch.shadow_positions),
                 **summarize(shadow_veto, start),
@@ -92,13 +92,12 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
             "rows": rows,
             "challengers": challengers,
             "ai_cost_today_usd": ai_cost,
-            "note": "Full 2x2 matrix: Normal & Hit & Run trade only setups approved by filters + AI Supervisor; No Veto (Normal) & No Veto (Hit & Run) open every risk-approved setup.",
+            "note": "Full 2x2 matrix: Normal & Hit & Run trade only setups approved by deterministic filters; Raw (Normal) & Raw (Hit & Run) open every risk-approved setup.",
             "learning": {
                 "adaptive": orch.config.exits.adaptive,
                 "min_samples": orch.exit_selector.min_samples,
                 "groups": orch.exit_selector.table(),
             },
-            "veto": orch.veto_scoreboard(),
             "hitrun_learning": orch.hitrun_learning(),
             "settings": {"exits": orch.config.exits.model_dump(), "hit_run": orch.config.paper.hit_run.model_dump()},
         }

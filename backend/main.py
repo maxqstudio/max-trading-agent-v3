@@ -70,7 +70,7 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
 
             bg_tasks.append(asyncio.create_task(_sim_loop()))
 
-        # Scheduled self-improvement loop + periodic AI Supervisor Desk Brief
+        # Scheduled self-improvement loop
         async def _evolution_scheduler() -> None:
             interval_sec = max(300, config.evolution.schedule_interval_minutes * 60)
             while True:
@@ -78,14 +78,7 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
                 with contextlib.suppress(Exception):
                     await orchestrator.run_evolution_cycle()
 
-        async def _supervisor_brief_scheduler() -> None:
-            while True:
-                await asyncio.sleep(30)
-                with contextlib.suppress(Exception):
-                    await orchestrator.refresh_supervisor_brief(force=False)
-
         bg_tasks.append(asyncio.create_task(_evolution_scheduler()))
-        bg_tasks.append(asyncio.create_task(_supervisor_brief_scheduler()))
 
         try:
             yield
@@ -107,7 +100,7 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Max Trading Agent v2 — Autonomous Self-Improving MT5 Scalper")
+    parser = argparse.ArgumentParser(description="Max Trading Agent V3 — Lite migration")
     parser.add_argument("--sim", action="store_true", help="Run with built-in multi-regime MT5 Simulator")
     parser.add_argument("--config", default="config/default.yaml", help="Path to YAML config file")
     parser.add_argument("--host", default=None, help="Bind host override")

@@ -150,95 +150,19 @@ def test_context_is_compact_and_complete() -> None:
     assert len(ctx) < 2500  # ~600 tokens: keeps latency low for M1
 
 
-# ---------- engine wiring ----------
+# ---------- Lite engine wiring: legacy provider cannot become part of execution ----------
 
-def _orch(tmp_path: Path, fake: _Fake | None, mode: TradingMode = TradingMode.MT5_DEMO) -> TradingOrchestrator:
-    cfg = load_trading_config()
+def test_lite_does_not_attach_legacy_provider(tmp_path: Path) -> None:
+    cfg = load_trading_config(local_path=None)
     cfg.app.database_path = str(tmp_path / "t.db")
     cfg.app.snapshots_dir = str(tmp_path / "snaps")
     cfg.app.kill_switch_path = str(tmp_path / "kill.json")
-    cfg.app.trading_mode = mode
+    cfg.supervisor.enabled = True  # legacy persisted config must not re-enable review
     env = EnvSettings(bridge_auth_token="b" * 30, control_api_token="c" * 30, _env_file=None)
-    return TradingOrchestrator(cfg, env, Database(cfg.app.database_path), llm_router=_router(fake))
-
-
-async def _run(orch: TradingOrchestrator, price: float = 2603.0) -> None:
-    await orch.db.connect()
-    try:
-        orch.ticks["XAUUSD"] = TickSnapshot(symbol="XAUUSD", bid=price - 0.2, ask=price, spread_points=20, time_msc=0)
-        rd = RiskDecision(True, volume=0.40, adjusted_sl=2600.3, adjusted_tp=2607.8, risk_pct_used=0.5)
-        assess = SimpleNamespace(regime=MarketRegime.TRENDING_BULL)
-        await orch._supervise_then_finalize("ctx", "XAUUSD", _signal(), rd, assess, DEFAULT_SPECS["XAUUSD"], 0.63, 0.58, 0.34, 20.0, 1.0)
-    finally:
-        await orch.db.close()
-
-
-def _queued_opens(orch: TradingOrchestrator) -> list[Any]:
-    return [c for c in orch.order_sm._queue if c.action == OrderAction.OPEN]
-
-
-def test_engine_approve_dispatches(tmp_path: Path) -> None:
-    orch = _orch(tmp_path, _Fake({"decision": "APPROVE", "size_multiplier": 1, "confidence": 0.8, "reason": "clean break"}))
-    asyncio.run(_run(orch))
-    opens = _queued_opens(orch)
-    assert len(opens) == 1 and opens[0].volume == pytest.approx(0.40)
-    assert any("Supervisor APPROVE" in e.message for e in orch.recent_decisions)
-
-
-def test_engine_reduce_scales_lots(tmp_path: Path) -> None:
-    orch = _orch(tmp_path, _Fake({"decision": "REDUCE", "size_multiplier": 0.5, "confidence": 0.6, "reason": "spread wide"}))
-    asyncio.run(_run(orch))
-    assert _queued_opens(orch)[0].volume == pytest.approx(0.20)
-
-
-def test_engine_veto_and_outage_block(tmp_path: Path) -> None:
-    orch = _orch(tmp_path, _Fake({"decision": "REJECT", "size_multiplier": 0, "confidence": 0.9, "reason": "chasing"}))
-    asyncio.run(_run(orch))
-    assert not _queued_opens(orch)
-    assert orch.recent_decisions[0].tag == "SUPERVISOR VETO"
-    orch2 = _orch(tmp_path / "b", _Fake(LLMError("529 overloaded")))
-    asyncio.run(_run(orch2))
-    assert not _queued_opens(orch2) and orch2.recent_decisions[0].tag == "SUPERVISOR DOWN"
-
-
-def test_engine_skips_if_price_ran_away(tmp_path: Path) -> None:
-    orch = _orch(tmp_path, _Fake({"decision": "APPROVE", "size_multiplier": 1, "confidence": 0.8, "reason": "ok"}))
-    asyncio.run(_run(orch, price=2603.0 + 0.8))  # 0.4 ATR worse than proposed
-    assert not _queued_opens(orch) and orch.recent_decisions[0].tag == "STALE AFTER REVIEW"
-
-
-def test_engine_respects_kill_switch_after_review(tmp_path: Path) -> None:
-    orch = _orch(tmp_path, _Fake({"decision": "APPROVE", "size_multiplier": 1, "confidence": 0.8, "reason": "ok"}))
-    orch.risk.killed = True
-    asyncio.run(_run(orch))
-    assert not _queued_opens(orch)
-
-
-def test_shadow_mode_review_logs_without_dispatch(tmp_path: Path) -> None:
-    orch = _orch(tmp_path, _Fake({"decision": "APPROVE", "size_multiplier": 1, "confidence": 0.8, "reason": "ok"}), TradingMode.SHADOW_ONLY)
-    asyncio.run(_run(orch))
-    assert not _queued_opens(orch)
-    assert orch.recent_decisions[0].tag == "SHADOW ONLY" and "Supervisor APPROVE" in orch.recent_decisions[0].message
-
-
-def test_unvetoed_book_keeps_rejected_setup_and_records_verdict(tmp_path: Path) -> None:
-    """The "No Veto" book opens before review; a REJECT stops MT5 and the vetoed books only."""
-    orch = _orch(tmp_path, _Fake({"decision": "REJECT", "size_multiplier": 0, "confidence": 0.9, "reason": "chasing"}))
-
-    async def go() -> None:
-        await orch.db.connect()
-        try:
-            orch.ticks["XAUUSD"] = TickSnapshot(symbol="XAUUSD", bid=2602.8, ask=2603.0, spread_points=20, time_msc=0)
-            rd = RiskDecision(True, volume=0.40, adjusted_sl=2600.3, adjusted_tp=2607.8, risk_pct_used=0.5)
-            assess = SimpleNamespace(regime=MarketRegime.TRENDING_BULL)
-            await orch._open_paper_position(
-                "XAUUSD", _signal(), rd, assess, DEFAULT_SPECS["XAUUSD"], 0.63, 0.58, 20.0, books=("raw",), veto="PENDING"
-            )
-            await orch._supervise_then_finalize("ctx", "XAUUSD", _signal(), rd, assess, DEFAULT_SPECS["XAUUSD"], 0.63, 0.58, 0.34, 20.0, 1.0)
-        finally:
-            await orch.db.close()
-
-    asyncio.run(go())
-    assert not _queued_opens(orch)
-    assert "XAUUSD" not in orch.paper_books["normal"].positions
-    assert orch.paper_books["raw"].positions["XAUUSD"].veto == "REJECT"
+    fake = _Fake({"decision": "REJECT", "size_multiplier": 0, "confidence": .9, "reason": "legacy"})
+    orch = TradingOrchestrator(cfg, env, Database(cfg.app.database_path), llm_router=_router(fake))
+    assert not hasattr(orch, "llm")
+    assert not hasattr(orch, "supervisor")
+    assert not hasattr(orch, "reflector")
+    assert not hasattr(orch, "_supervise_then_finalize")
+    assert not fake.requests

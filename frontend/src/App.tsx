@@ -224,7 +224,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* LIVE STATUS: real values from the backend (MT5, entry gate, AI, supervisor, last verdict) */}
+      {/* LIVE STATUS: real values from the backend (MT5, entry gate, engine decision) */}
       <LiveStatusStrip
         state={state}
         onDemoSignal={async () => {
@@ -249,7 +249,7 @@ export default function App() {
             { id: 'report' as TabId, label: 'Performance Report', icon: BarChart3 },
             { id: 'journal' as TabId, label: 'Trade Forensics', icon: FileText },
             { id: 'risk' as TabId, label: 'Risk, Shields & MT5', icon: Shield },
-            { id: 'setup' as TabId, label: 'Setup (AI, Supervisor)', icon: Settings },
+            { id: 'setup' as TabId, label: 'Setup', icon: Settings },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -284,12 +284,12 @@ export default function App() {
               <div className="pt-1 border-t border-[#1F2D45]/70 text-[10px] uppercase tracking-wider text-[#64748B] font-bold">Paper · AI Supervised</div>
               <div className="flex justify-between"><span className="text-[#8A9BB5]">Normal</span><span className="mono font-bold text-[#F59E0B]">${(state?.paper?.books?.normal?.equity ?? state?.paper?.equity ?? 10000).toFixed(0)}</span></div>
               <div className="flex justify-between"><span className="text-[#8A9BB5]">Hit &amp; Run</span><span className="mono font-bold text-[#EC4899]">${(state?.paper?.books?.hitrun?.equity ?? 10000).toFixed(0)}</span></div>
-              <div className="pt-1 border-t border-[#1F2D45]/70 text-[10px] uppercase tracking-wider text-[#64748B] font-bold">Paper · No Veto</div>
-              <div className="flex justify-between" title="Every risk-approved setup (Normal exit), ignoring filters and AI Supervisor"><span className="text-[#8A9BB5]">No Veto</span><span className="mono font-bold text-[#14B8A6]">${(state?.paper?.books?.raw?.equity ?? 10000).toFixed(0)}</span></div>
-              <div className="flex justify-between" title="Every risk-approved setup (Hit & Run exit), ignoring filters and AI Supervisor"><span className="text-[#8A9BB5]">No Veto H&amp;R</span><span className="mono font-bold text-[#38BDF8]">${(state?.paper?.books?.raw_hitrun?.equity ?? 10000).toFixed(0)}</span></div>
+              <div className="pt-1 border-t border-[#1F2D45]/70 text-[10px] uppercase tracking-wider text-[#64748B] font-bold">Paper · Raw</div>
+              <div className="flex justify-between" title="Every risk-approved setup (Normal exit), ignoring filters"><span className="text-[#8A9BB5]">Raw</span><span className="mono font-bold text-[#14B8A6]">${(state?.paper?.books?.raw?.equity ?? 10000).toFixed(0)}</span></div>
+              <div className="flex justify-between" title="Every risk-approved setup (Hit & Run exit), ignoring filters"><span className="text-[#8A9BB5]">Raw H&amp;R</span><span className="mono font-bold text-[#38BDF8]">${(state?.paper?.books?.raw_hitrun?.equity ?? 10000).toFixed(0)}</span></div>
               <div className="pt-1 border-t border-[#1F2D45]/70 text-[10px] uppercase tracking-wider text-[#64748B] font-bold">Evolution · Challenger</div>
-              <div className="flex justify-between" title="Evolved challenger WITH P0 filters and AI Supervisor veto"><span className="text-[#8A9BB5]">AI Veto</span><span className="mono font-bold text-[#8B5CF6]">${(state?.shadow_equity ?? 10000).toFixed(0)}</span></div>
-              <div className="flex justify-between" title="Pure evolved challenger WITHOUT filters or AI Supervisor veto"><span className="text-[#8A9BB5]">Raw</span><span className="mono font-bold text-[#A3E635]">${(state?.shadow_raw_equity ?? 10000).toFixed(0)}</span></div>
+              <div className="flex justify-between" title="Evolved challenger WITH P0 filters"><span className="text-[#8A9BB5]">Filtered</span><span className="mono font-bold text-[#8B5CF6]">${(state?.shadow_equity ?? 10000).toFixed(0)}</span></div>
+              <div className="flex justify-between" title="Pure evolved challenger WITHOUT filters"><span className="text-[#8A9BB5]">Raw</span><span className="mono font-bold text-[#A3E635]">${(state?.shadow_raw_equity ?? 10000).toFixed(0)}</span></div>
             </div>
           </div>
         </aside>
@@ -391,7 +391,7 @@ export default function App() {
                       <tbody className="divide-y divide-[#1F2D45]">
                         {paperPositions.map((p) => (
                           <tr key={`paper-${p.book ?? 'normal'}-${p.symbol}`}>
-                            <td className="py-2 px-2"><div className="mono font-bold">{p.symbol} <span className={`px-1 rounded text-[10px] ${p.book === 'hitrun' ? 'bg-[#EC4899]/15 text-[#EC4899]' : p.book === 'raw_hitrun' ? 'bg-[#38BDF8]/15 text-[#38BDF8]' : p.book === 'raw' ? 'bg-[#14B8A6]/15 text-[#14B8A6]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>{p.book === 'hitrun' ? 'HIT&RUN' : p.book === 'raw_hitrun' ? 'NO VETO H&R' : p.book === 'raw' ? 'NO VETO' : 'NORMAL'}</span></div><div className="text-[#8A9BB5]">{human(p.strategy_id)}</div></td>
+                            <td className="py-2 px-2"><div className="mono font-bold">{p.symbol} <span className={`px-1 rounded text-[10px] ${p.book === 'hitrun' ? 'bg-[#EC4899]/15 text-[#EC4899]' : p.book === 'raw_hitrun' ? 'bg-[#38BDF8]/15 text-[#38BDF8]' : p.book === 'raw' ? 'bg-[#14B8A6]/15 text-[#14B8A6]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>{p.book === 'hitrun' ? 'HIT&RUN' : p.book === 'raw_hitrun' ? 'RAW H&R' : p.book === 'raw' ? 'RAW' : 'NORMAL'}</span></div><div className="text-[#8A9BB5]">{human(p.strategy_id)}</div></td>
                             <td className="py-2 px-2 mono"><span className={`px-1.5 py-0.5 rounded font-bold ${p.side === 'BUY' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#EF4444]/15 text-[#EF4444]'}`}>{p.side}</span> {p.volume}</td>
                             <td className="py-2 px-2 mono">{p.entry_price} → <b>{p.current_price}</b></td>
                             <td className={`py-2 px-2 mono font-bold ${p.profit >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}</td>

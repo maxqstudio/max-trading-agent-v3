@@ -510,9 +510,8 @@ async def test_fourth_book_raw_hitrun_and_net_r_and_champion_ops_preserve(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_shadow_challenger_respects_ai_supervisor_brief_and_p0_filters(tmp_path):
+async def test_shadow_challenger_respects_deterministic_p0_filters(tmp_path):
     from backend.core.models import DLPrediction
-    from backend.engine.supervisor import SymbolBrief
     from backend.features.regime import classify_regime
 
     cfg = TradingConfig()
@@ -582,32 +581,22 @@ async def test_shadow_challenger_respects_ai_supervisor_brief_and_p0_filters(tmp
         orch.shadow_suite.scan_all = lambda *a, **kw: [sig_buy]
         dl = DLPrediction(prob_up=0.70, prob_down=0.15, prob_flat=0.15, vol_expansion=0.5, trained=True)
 
-        # 1. AI Supervisor brief says SHORT_ONLY -> Challenger (AI Veto) BUY is rejected,
-        #    while pure Challenger (Raw) still opens! Champion stats stay 0.
-        orch.supervisor.brief["XAUUSD"] = SymbolBrief(symbol="XAUUSD", bias="SHORT_ONLY", risk_multiplier=1.0, avoid_strategies=[], reason="Bearish")
-        orch.supervisor.brief_updated_ts = time.time()
-        await orch._scan_shadow_challenger("XAUUSD", bars, snap, MarketRegime.RANGING, dl, 10.0, spec, now_s, htf=(1, 1))
-        assert "XAUUSD" not in orch.shadow_positions
-        assert "XAUUSD" in orch.shadow_raw_positions
-        assert orch.shadow_raw_positions["XAUUSD"].version_id.endswith("-raw")
-        assert orch.supervisor.stats["reject"] == 0
-
-        # 2. Micro Breakout in RANGING -> when optional override is enabled, Challenger (AI Veto) blocks it even when brief allows BOTH!
+        # Raw and filtered books still differ when deterministic filters block.
+        # 2. Micro Breakout in RANGING -> deterministic filter blocks the filtered book.
         orch.config.filters.block_breakout_in_ranging = True
-        orch.supervisor.brief["XAUUSD"] = SymbolBrief(symbol="XAUUSD", bias="BOTH", risk_multiplier=1.0, avoid_strategies=[], reason="Two-way")
         bo_sig = sig_buy.model_copy(update={"strategy_id": "micro_breakout"})
         orch.shadow_suite.scan_all = lambda *a, **kw: [bo_sig]
         await orch._scan_shadow_challenger("XAUUSD", bars, snap, MarketRegime.RANGING, dl, 10.0, spec, now_s, htf=(1, 1))
         assert "XAUUSD" not in orch.shadow_positions
         orch.config.filters.block_breakout_in_ranging = False
 
-        # 3. Liquidity sweep when brief allows LONG_ONLY with risk_multiplier=0.5 -> Challenger (AI Veto) opens at 0.5x!
-        orch.supervisor.brief["XAUUSD"] = SymbolBrief(symbol="XAUUSD", bias="LONG_ONLY", risk_multiplier=0.5, avoid_strategies=[], reason="Half size")
+        # 3. Liquidity sweep can enter the filtered book without provider review.
         orch.shadow_suite.scan_all = lambda *a, **kw: [sig_buy]
         await orch._scan_shadow_challenger("XAUUSD", bars, snap, MarketRegime.RANGING, dl, 10.0, spec, now_s, htf=(1, 1))
         assert "XAUUSD" in orch.shadow_positions
-        assert orch.shadow_positions["XAUUSD"].volume == 0.5
-        assert orch.supervisor.stats["reduce"] == 0  # Champion stats untouched
+        assert orch.shadow_positions["XAUUSD"].volume == 1.0
+        assert fake.calls == 0
+        assert "XAUUSD" in orch.shadow_raw_positions
 
         # 4. Reset clears both Challenger books cleanly to $10,000
         await orch.reset_paper_books(reset_learners=True)

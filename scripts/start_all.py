@@ -45,7 +45,7 @@ def ensure_install() -> Path:
             raise SystemExit("  [ERROR] Could not create .venv. Make sure Python 3.11+ is installed, then try again.")
         return py
     # Existing install: make sure new dependencies (e.g. the anthropic SDK) are present.
-    probe = subprocess.run([str(py), "-c", "import anthropic, fastapi, sklearn"], cwd=ROOT, capture_output=True)
+    probe = subprocess.run([str(py), "-c", "import fastapi, sklearn"], cwd=ROOT, capture_output=True)
     if probe.returncode != 0:
         print("  Updating Python dependencies...")
         subprocess.run([str(py), "-m", "pip", "install", "-q", "-e", ".[dev]"], cwd=ROOT, check=False)
@@ -93,16 +93,6 @@ def ensure_dashboard() -> None:
     if not (ROOT / "frontend" / "node_modules").exists():
         subprocess.run([npm, "--prefix", str(ROOT / "frontend"), "install"], check=False)
     subprocess.run([npm, "--prefix", str(ROOT / "frontend"), "run", "build"], check=False)
-
-
-def ensure_llm(py: Path) -> None:
-    res = subprocess.run([str(py), str(ROOT / "scripts" / "llm_setup.py"), "--check"], cwd=ROOT, capture_output=True, text=True)
-    if res.returncode == 0:
-        print(f"  [OK] AI provider active: {res.stdout.strip()}")
-        return
-    print("  No AI API key yet (Claude/Gemini/OpenAI). Without a key the robot runs in deterministic mode.")
-    if input("  Set up now? (y/n) [y]: ").strip().lower() in ("", "y", "ya", "yes"):
-        subprocess.run([str(py), str(ROOT / "scripts" / "llm_setup.py")], cwd=ROOT, check=False)
 
 
 def env_value(key: str) -> str:
@@ -186,7 +176,7 @@ def launch(py: Path, sim: bool) -> int:
 def main() -> int:
     os.chdir(ROOT)
     print("=" * 64)
-    print("  MAX TRADING AGENT v2 — START ALL (one click)")
+    print("  MAX TRADING AGENT V3 — START ALL (one click)")
     print("=" * 64)
 
     if already_set_up() and "--setup" not in sys.argv:
@@ -204,19 +194,17 @@ def main() -> int:
             ensure_mt5_ea()
         return launch(py, sim)
 
-    total = 6
+    total = 5
     step(1, total, "Check installation")
     py = ensure_install()
     step(2, total, "Check .env and security tokens")
     ensure_env()
     step(3, total, "Check dashboard")
     ensure_dashboard()
-    step(4, total, "Check AI provider (Claude first)")
-    ensure_llm(py)
-    step(5, total, "Choose mode")
+    step(4, total, "Choose mode")
     sim = choose_mode()
     set_env_value("START_MODE", "sim" if sim else "mt5")
-    step(6, total, "Install the MetaTrader 5 EA")
+    step(5, total, "Install the MetaTrader 5 EA")
     if sim:
         print("  Skipped (SIMULATOR mode)")
     else:

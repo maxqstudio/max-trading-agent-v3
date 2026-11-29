@@ -37,14 +37,6 @@ interface MLBucketRow {
   avg_r: number;
 }
 
-interface VetoRow {
-  verdict: string;
-  trades: number;
-  win_rate: number;
-  avg_r: number;
-  net_pnl: number;
-}
-
 interface ReportPayload {
   generated_utc: string;
   book: string;
@@ -91,7 +83,6 @@ interface ReportPayload {
   by_regime: BreakdownRow[];
   by_exit: BreakdownRow[];
   ml_buckets: MLBucketRow[];
-  veto_scoreboard: VetoRow[];
   oos_benchmark: {
     generated_utc: string;
     total_trades: number;
@@ -258,9 +249,9 @@ export const ReportView: React.FC<Props> = ({ onToast }) => {
             >
               <option value="PAPER">Paper · Normal (AI Supervised)</option>
               <option value="HITRUN">Paper · Hit &amp; Run (AI Supervised)</option>
-              <option value="RAW">Paper · No Veto (Normal)</option>
-              <option value="RAW_HITRUN">Paper · No Veto (Hit &amp; Run)</option>
-              <option value="SHADOW">Challenger · AI Veto</option>
+              <option value="RAW">Paper · Raw (Normal)</option>
+              <option value="RAW_HITRUN">Paper · Raw (Hit &amp; Run)</option>
+              <option value="SHADOW">Challenger · Filtered</option>
               <option value="SHADOW_RAW">Challenger · Raw</option>
               <option value="LIVE">MT5 Account (Demo / Live)</option>
               <option value="ALL_PAPER">All Paper Books Combined</option>
@@ -525,45 +516,10 @@ export const ReportView: React.FC<Props> = ({ onToast }) => {
               )}
             </div>
 
-            {/* AI Supervisor Veto Impact & Live ML Calibration */}
+            {/* Live ML Calibration */}
             <div className="xl:col-span-6 cockpit-card rounded-lg p-3.5 space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider">AI Supervisor Veto &amp; Live ML Calibration</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Veto Scoreboard */}
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">AI Supervisor Verdicts (No Veto Ground Truth)</div>
-                  <table className="w-full text-xs text-left border-collapse mono">
-                    <thead>
-                      <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                        <th className="py-1">Verdict</th>
-                        <th className="py-1 text-right">n</th>
-                        <th className="py-1 text-right">Win %</th>
-                        <th className="py-1 text-right">Avg R</th>
-                        <th className="py-1 text-right">Net $</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1F2D45]/70">
-                      {report.veto_scoreboard.length === 0 ? (
-                        <tr><td colSpan={5} className="py-3 text-center text-[#8A9BB5] font-sans">No verdict samples yet</td></tr>
-                      ) : (
-                        report.veto_scoreboard.map((v) => (
-                          <tr key={v.verdict}>
-                            <td className="py-1.5 font-bold text-white">{v.verdict}</td>
-                            <td className="py-1.5 text-right">{v.trades}</td>
-                            <td className="py-1.5 text-right">{v.win_rate.toFixed(1)}%</td>
-                            <td className={`py-1.5 text-right ${v.avg_r >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                              {v.avg_r >= 0 ? '+' : ''}{v.avg_r.toFixed(3)}
-                            </td>
-                            <td className={`py-1.5 text-right font-bold ${v.net_pnl >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                              {fmtMoney(v.net_pnl)}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
+              <h3 className="text-xs font-bold uppercase tracking-wider">Live ML Calibration</h3>
+              <div className="grid grid-cols-1 gap-3">
                 {/* Live ML Confidence Buckets */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">Live ML P(win) Calibration</div>

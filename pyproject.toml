@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "max-trading-agent-v2"
-version = "2.0.0"
-description = "Battle-ready self-improving MT5 M1-M5 scalping agent with Full Hybrid AI (DL 1D-CNN + Calibrated ML + Dual RL + LLM Reflection)"
+name = "max-trading-agent-v3"
+version = "3.0.0"
+description = "V2-derived MT5 scalping agent, Lite migration in progress"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -18,11 +18,11 @@ dependencies = [
     "pyyaml>=6.0.2",
     "aiosqlite>=0.20.0",
     "python-dotenv>=1.0.1",
-    "anthropic>=2.14.0",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "anthropic>=2.14.0", # legacy isolated provider regression only
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
 ]

@@ -39,13 +39,10 @@ from backend.evolution.bandit import ContextualBanditRL
 from backend.evolution.champion_gate import ChampionChallengerGate
 from backend.evolution.experience_hub import UnifiedExperienceHub
 from backend.evolution.experience_integrity import entry_provenance
-from backend.evolution.llm_reflector import LLMReflectionAnalyst
-from backend.llm.router import LLMRouter
 from backend.engine.exit_policy import NetTake, ProfitLock, evaluate, net_take, stage_stop
 from backend.engine.exit_selector import ExitStyleSelector
 from backend.engine.filters import HTF_BUCKETS, ICHI_BUCKETS, SESSIONS, FilterLearner, decide
 from backend.engine.hitrun_stop import Ghost, HitRunArm, HitRunPlan, HitRunTuner, plan_stop, time_stop_due
-from backend.engine.supervisor import SupervisorSettings, TradeSupervisor, build_context, price_drifted, scale_volume
 from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff
 from backend.evolution.optimizer import PurgedWalkForwardOptimizer
 from backend.evolution.pretrain import build_training_audit
@@ -137,34 +134,17 @@ def _pos_from_dict(d: dict[str, Any]) -> ShadowPosition | None:
         return None
 
 
-def _supervisor_settings(cfg: TradingConfig) -> SupervisorSettings:
-    sc = cfg.supervisor
-    return SupervisorSettings(
-        enabled=sc.enabled,
-        mode=sc.mode,
-        brief_interval_min=sc.brief_interval_min,
-        timeout_s=sc.timeout_s,
-        use_fast_model=sc.use_fast_model,
-        effort=sc.effort,
-        on_unavailable="allow" if sc.on_unavailable == "allow" else "block",
-        max_calls_per_hour=sc.max_calls_per_hour,
-        daily_budget_usd=sc.daily_budget_usd,
-        max_price_drift_atr=sc.max_price_drift_atr,
-    )
-
-
 class TradingOrchestrator:
-    """Central real-time brain uniting MT5 Bridge, 4-Pillar Hybrid AI, Shadow Arena & Evolution Loop."""
+    """Central real-time brain uniting MT5 Bridge, quantitative trading, Shadow Arena & Evolution Loop."""
 
     def __init__(
         self,
         config: TradingConfig,
         env: EnvSettings,
         db: Database,
-        llm_router: LLMRouter | None = None,
+        llm_router: Any | None = None,  # legacy constructor compatibility; never used
     ) -> None:
         self.config = config
-        self.llm = llm_router if llm_router is not None else LLMRouter.from_env(".env")
         self.env = env
         self.db = db
         self.experiences = UnifiedExperienceHub(db, config.experiences)
@@ -181,7 +161,7 @@ class TradingOrchestrator:
         self.ticks_per_sec: float = 0.0
         self._tick_timestamps: deque[int] = deque(maxlen=60)
         self.scans_count: int = 0
-        self.active_thought: str = "Initializing 4-pillar hybrid AI brain & awaiting live MT5 ticks..."
+        self.active_thought: str = "Initializing quantitative engine & awaiting live MT5 ticks..."
 
         # Market buffers & live per-symbol cockpit telemetry
         self.bars: dict[str, deque[Bar]] = {s: deque(maxlen=BAR_BUFFER) for s in config.instruments.symbols}
@@ -207,7 +187,7 @@ class TradingOrchestrator:
         self.order_sm = IdempotentOrderStateMachine(order_ttl_ms=config.instruments.order_ttl_ms)
         self.suite = StrategySuite.from_config(config)
 
-        # 4-Pillar Self-Improving AI
+        # Existing model components (further Lite pruning pending)
         self.dl_net = SequenceConvNet()
         self.ml_labeler = CalibratedMetaLabeler()
         self.shadow_dl_net: SequenceConvNet | None = None
@@ -222,14 +202,10 @@ class TradingOrchestrator:
         self._research_task: asyncio.Task | None = None
         self._research_job: dict[str, Any] | None = None
         self.training_phase: str | None = None
-        self.reflector = LLMReflectionAnalyst(env, router=self.llm)
-        self.supervisor = TradeSupervisor(self.llm, _supervisor_settings(config))
-        self._supervising: set[str] = set()
-        self._supervisor_tasks: set[asyncio.Task] = set()
         self._recent_closed: deque[TradeRecord] = deque(maxlen=60)
         self.gate = ChampionChallengerGate(config, initial_equity=self.account.equity)
 
-        # Parallel Live Shadow Arena (1 = with AI Supervisor veto & filters, 1 = pure raw Challenger)
+        # Parallel Live Shadow Arena (1 = with discretionary filters & filters, 1 = pure raw Challenger)
         self.shadow_positions: dict[str, ShadowPosition] = {}
         self.shadow_equity: float = 10000.0
         self.shadow_raw_positions: dict[str, ShadowPosition] = {}
@@ -256,7 +232,6 @@ class TradingOrchestrator:
         self._champion_lock = asyncio.Lock()
         self.last_research_audit: dict[str, Any] | None = None
         self._warmup_triggered: bool = False
-        self._brief_refreshing: bool = False
         self._bg_tasks: set[asyncio.Task] = set()
         self._last_eq_record_ms: int = 0
 
@@ -356,7 +331,6 @@ class TradingOrchestrator:
     def apply_active_config(self, cfg: TradingConfig) -> None:
         self.config = cfg
         self.experiences.config = cfg.experiences
-        self.supervisor.settings = _supervisor_settings(cfg)
         self.risk.config = cfg.risk
         self.shields.config = cfg.shields
         self.suite = StrategySuite.from_config(cfg)
@@ -393,26 +367,6 @@ class TradingOrchestrator:
                 await self.alert_callback(text)
             except Exception:
                 pass
-
-    def llm_brief(self) -> dict[str, Any]:
-        """Which AI answers right now (from active fast/main chain) and today's spend."""
-        fast_list = self.llm.active_fast
-        main_list = self.llm.active_main
-        first_fast = fast_list[0] if fast_list else (main_list[0] if main_list else None)
-        first_main = main_list[0] if main_list else first_fast
-        fallbacks = [f"{r.name}:{r.fast_model}" for r in fast_list[1:]]
-        return {
-            "enabled": self.llm.enabled,
-            "provider": first_fast.name if first_fast else "",
-            "label": first_fast.preset.label if first_fast else "Deterministic (no AI key)",
-            "model": first_main.model if first_main else "",
-            "fast_model": first_fast.fast_model if first_fast else "",
-            "fallbacks": fallbacks,
-            "total_cost_usd": round(sum(st.total_cost_usd for st in self.llm.stats.values()), 4),
-        }
-
-    def apply_supervisor_config(self) -> None:
-        self.supervisor.settings = _supervisor_settings(self.config)
 
     def ensure_symbol(self, sym: str) -> None:
         """Start tracking a symbol the EA reports that is not in the config watchlist.
@@ -789,166 +743,25 @@ class TradingOrchestrator:
             )
             return
 
-        reviewed = self.supervisor.active and (
-            self.config.app.trading_mode != TradingMode.SHADOW_ONLY or self.config.supervisor.review_in_shadow
-        )
-        per_trade_llm = reviewed and self.supervisor.uses_per_trade_review(best_sig.strategy_id)
-        if self.config.paper.enabled and not (per_trade_llm and sym in self._supervising):
-            # Every risk-approved setup, before (and regardless of) the supervisor & entry filters (both Normal & Hit & Run).
+        if self.config.paper.enabled:
+            # Raw comparison retains all risk-approved setups before discretionary filters.
             await self._open_paper_position(
                 sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, spread_pts,
-                books=RAW_BOOKS, veto="PENDING" if reviewed else "NONE", context=entry_ctx, entry_features=entry_features, learning_context=learning_context,
+                books=RAW_BOOKS, veto="NONE", context=entry_ctx, entry_features=entry_features,
+                learning_context=learning_context,
             )
-        # Direction, regime and session filters: after the No Veto books, so they keep seeing every setup.
         block = self._entry_filter(entry_ctx, strategy_id=best_sig.strategy_id, regime=assess.regime.value)
         if block.code:
-            raw = self.paper_books["raw"].positions.get(sym)
-            if raw is not None and raw.veto == "PENDING":
-                if reviewed and not per_trade_llm:
-                    bv = self.supervisor.evaluate_from_brief(sym, best_sig.side, best_sig.strategy_id)
-                    raw.veto = bv.decision if not bv.error else "NONE"
-                else:
-                    raw.veto = "NONE"
-                await self._save_paper()
             self.active_thought = f"{sym} {best_sig.strategy_id} {best_sig.side.value} filtered: {block.detail}"
             await self._log_decision(
-                DecisionEvent(
-                    symbol=sym, category="BLOCK", tag=block.code.replace("_", " "), strategy_id=best_sig.strategy_id,
-                    side=best_sig.side.value, message=block.detail, latency_ms=lat_ms,
-                )
+                DecisionEvent(symbol=sym, category="BLOCK", tag=block.code.replace("_", " "),
+                              strategy_id=best_sig.strategy_id, side=best_sig.side.value,
+                              message=block.detail, latency_ms=lat_ms)
             )
             return
-        if reviewed and not per_trade_llm:
-            # Periodic / Hybrid fast path: instant (<0.1ms) evaluation against latest DeskBrief — ZERO price drift!
-            if self.supervisor.brief_is_due() and not self._brief_refreshing:
-                t = asyncio.create_task(self.refresh_supervisor_brief(force=False))
-                self._bg_tasks.add(t)
-                t.add_done_callback(self._bg_tasks.discard)
-            verdict = self.supervisor.evaluate_from_brief(sym, best_sig.side, best_sig.strategy_id)
-            if self.supervisor.last:
-                self.supervisor.last["symbol"] = sym
-            raw = self.paper_books["raw"].positions.get(sym)
-            if raw is not None and raw.veto == "PENDING":
-                raw.veto = verdict.decision if not verdict.error else "NONE"
-                await self._save_paper()
-            note = f" | AI Supervisor {verdict.decision} (brief, 0ms): {verdict.reason}"
-            if not verdict.allows_entry:
-                await self._log_decision(
-                    DecisionEvent(
-                        symbol=sym,
-                        category="BLOCK",
-                        tag="SUPERVISOR VETO" if not verdict.error else "SUPERVISOR DOWN",
-                        strategy_id=best_sig.strategy_id,
-                        side=best_sig.side.value,
-                        message=f"{best_sig.side.value} {risk_dec.volume} lot skipped{note}",
-                        latency_ms=lat_ms,
-                    )
-                )
-                self.active_thought = f"{sym} vetoed by AI Supervisor brief: {verdict.reason}"
-                return
-            if verdict.size_multiplier < 1.0:
-                new_vol = scale_volume(risk_dec.volume, verdict.size_multiplier, spec)
-                if new_vol <= 0:
-                    await self._log_decision(
-                        DecisionEvent(symbol=sym, category="BLOCK", tag="SUPERVISOR REDUCE", strategy_id=best_sig.strategy_id,
-                                      side=best_sig.side.value, message=f"Reduced size below broker minimum — skipped{note}")
-                    )
-                    return
-                risk_dec.volume = new_vol
-            await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, b_weight, spread_pts, lat_ms, note, entry_features=entry_features, learning_context=learning_context)
-            return
-        if per_trade_llm:
-            if sym in self._supervising:
-                return
-            self._supervising.add(sym)
-            ctx = build_context(
-                signal=best_sig,
-                spec=spec,
-                volume=risk_dec.volume,
-                sl=risk_dec.adjusted_sl,
-                tp=risk_dec.adjusted_tp,
-                spread_points=spread_pts,
-                bars=bar_list,
-                ind=assess.indicators,
-                dl_up=dl_pred.prob_up,
-                dl_down=dl_pred.prob_down,
-                ml_prob=ml_prob,
-                bandit_weight=b_weight,
-                open_positions=self.open_positions,
-                recent_trades=list(self._recent_closed),
-                daily_dd_pct=self.account.daily_dd_pct,
-                max_daily_dd_pct=self.config.risk.max_daily_drawdown_pct,
-                consecutive_losses=self.risk.consecutive_losses,
-                hour_utc=int((now_sec % 86400) // 3600),
-            )
-            self.active_thought = f"{sym} {best_sig.side.value} via {best_sig.strategy_id} — waiting for supervisor"
-            task = asyncio.create_task(
-                self._supervise_then_finalize(ctx, sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, b_weight, spread_pts, lat_ms, entry_features=entry_features, learning_context=learning_context)
-            )
-            self._supervisor_tasks.add(task)
-            task.add_done_callback(self._supervisor_tasks.discard)
-            return
-
-        await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, b_weight, spread_pts, lat_ms, entry_features=entry_features, learning_context=learning_context)
-
-    async def _supervise_then_finalize(
-        self, ctx: str, sym: str, best_sig: Any, risk_dec: Any, assess: Any, spec: SymbolSpec,
-        ml_prob: float, dl_align: float, b_weight: float, spread_pts: float, lat_ms: float,
-        *, entry_features: list[float] | None = None, learning_context: dict | None = None,
-    ) -> None:
-        try:
-            verdict = await self.supervisor.review(ctx)
-            if self.supervisor.last:
-                self.supervisor.last["symbol"] = sym
-            raw = self.paper_books["raw"].positions.get(sym)
-            if raw is not None and raw.veto == "PENDING":
-                raw.veto = verdict.decision if not verdict.error else "NONE"
-                await self._save_paper()
-            note = f" | Supervisor {verdict.decision} ({verdict.provider or 'policy'}, {verdict.latency_ms:.0f}ms): {verdict.reason}"
-            if not verdict.allows_entry:
-                await self._log_decision(
-                    DecisionEvent(
-                        symbol=sym,
-                        category="BLOCK",
-                        tag="SUPERVISOR VETO" if not verdict.error else "SUPERVISOR DOWN",
-                        strategy_id=best_sig.strategy_id,
-                        side=best_sig.side.value,
-                        message=f"{best_sig.side.value} {risk_dec.volume} lot skipped{note}",
-                        latency_ms=verdict.latency_ms,
-                    )
-                )
-                self.active_thought = f"{sym} vetoed by supervisor: {verdict.reason}"
-                return
-            if verdict.size_multiplier < 1.0:
-                new_vol = scale_volume(risk_dec.volume, verdict.size_multiplier, spec)
-                if new_vol <= 0:
-                    await self._log_decision(
-                        DecisionEvent(symbol=sym, category="BLOCK", tag="SUPERVISOR REDUCE", strategy_id=best_sig.strategy_id,
-                                      side=best_sig.side.value, message=f"Reduced size below broker minimum — skipped{note}")
-                    )
-                    return
-                risk_dec.volume = new_vol
-            # The world moved while we waited: re-check the hard gates and the price.
-            if self.risk.killed or self.risk.paused:
-                return
-            if any(p.symbol == sym for p in self.open_positions):
-                return
-            tick = self.ticks.get(sym)
-            if tick is not None:
-                px = tick.ask if best_sig.side == Side.BUY else tick.bid
-                if price_drifted(best_sig.side, best_sig.entry_price, px, best_sig.atr, self.config.supervisor.max_price_drift_atr):
-                    await self._log_decision(
-                        DecisionEvent(symbol=sym, category="BLOCK", tag="STALE AFTER REVIEW", strategy_id=best_sig.strategy_id,
-                                      side=best_sig.side.value, message=f"Price moved >{self.config.supervisor.max_price_drift_atr} ATR against entry while reviewing{note}")
-                    )
-                    return
-            await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, b_weight, spread_pts, lat_ms, note, entry_features=entry_features, learning_context=learning_context)
-        except Exception as exc:  # never let a background review crash the engine
-            await self._log_decision(
-                DecisionEvent(symbol=sym, category="BLOCK", tag="SUPERVISOR ERROR", message=str(exc)[:200])
-            )
-        finally:
-            self._supervising.discard(sym)
+        await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align,
+                                   b_weight, spread_pts, lat_ms, entry_features=entry_features,
+                                   learning_context=learning_context)
 
     async def _finalize_entry(
         self, sym: str, best_sig: Any, risk_dec: Any, assess: Any, spec: SymbolSpec,
@@ -1405,7 +1218,7 @@ class TradingOrchestrator:
 
     async def _learn_from_unvetoed(self, p: ShadowPosition, r: float, pnl: float, now_sec: int) -> None:
         """Online learning from a closed "No Veto" trade. The labels are market results only;
-        the supervisor's verdict is never a training target (it is only counted for the scoreboard)."""
+        the historical veto metadata is never a training target (it is only counted for the scoreboard)."""
         self.bandit.update(p.symbol, p.regime, p.strategy_id, r)
         moved_to_be = (p.sl >= p.entry_price) if p.side == Side.BUY else (0 < p.sl <= p.entry_price)
         self.rl_exit.update_from_closed_trade(
@@ -1477,71 +1290,6 @@ class TradingOrchestrator:
             await self.run_evolution_cycle()
         except Exception:
             self._warmup_triggered = False
-
-    def build_desk_brief_digest(self) -> str:
-        """Build compact multi-symbol market digest for periodic AI Supervisor Desk Brief."""
-        import json
-
-        rows = []
-        for sym in self.config.instruments.symbols:
-            bars = list(self.bars.get(sym, ()))
-            tk = self.ticks.get(sym)
-            spec = self.specs.get(sym, DEFAULT_SPECS["XAUUSD"])
-            if len(bars) < 40:
-                continue
-            assess = classify_regime(bars[-SIGNAL_BARS:])
-            if assess is None:
-                continue
-            m15_b = htf_bias(bars, 15)
-            h1_b = htf_bias(bars, 60)
-            ichi_s = ichimoku.htf_score(bars, 15)
-            sp_pts = tk.spread_points if tk else bars[-1].spread_points
-            sp_atr = round((sp_pts * spec.point) / max(assess.indicators.atr14, 1e-9), 3)
-            rows.append({
-                "symbol": sym,
-                "regime": assess.regime.value,
-                "vol_ratio": assess.volatility_ratio,
-                "adx14": round(assess.indicators.adx14, 1),
-                "m15_bias": m15_b,
-                "h1_bias": h1_b,
-                "ichi_m15": ichi_s,
-                "spread_atr": sp_atr,
-                "shield": self.shield_status.get(sym, "CLEAR"),
-            })
-        payload = {
-            "utc_hour": int((utc_now_ms() // 1000 % 86400) // 3600),
-            "daily_dd_pct": round(self.account.daily_dd_pct, 2),
-            "daily_dd_limit_pct": self.config.risk.max_daily_drawdown_pct,
-            "consecutive_losses": self.risk.consecutive_losses,
-            "recent_trades_r": [round(t.pnl_r, 2) for t in list(self._recent_closed)[-8:]],
-            "symbols": rows,
-        }
-        return "Multi-symbol desk digest:\n" + json.dumps(payload, separators=(",", ":"))
-
-    async def refresh_supervisor_brief(self, force: bool = False) -> dict[str, Any]:
-        if not self.supervisor.active or self._brief_refreshing:
-            return self.supervisor.status()
-        if not force and not self.supervisor.brief_is_due():
-            return self.supervisor.status()
-        digest = self.build_desk_brief_digest()
-        if '"symbols":[]' in digest:
-            return self.supervisor.status()
-        self._brief_refreshing = True
-        try:
-            brief = await self.supervisor.refresh_brief(digest)
-            if brief:
-                summary = ", ".join(f"{k}:{v.bias}" for k, v in brief.items())
-                await self._log_decision(
-                    DecisionEvent(
-                        symbol="SUPERVISOR",
-                        category="AI",
-                        tag="DESK BRIEF",
-                        message=f"Updated {self.supervisor.brief_provider}: {summary} | {self.supervisor.brief_summary}",
-                    )
-                )
-        finally:
-            self._brief_refreshing = False
-        return self.supervisor.status()
 
     async def reset_paper_books(self, reset_learners: bool = True) -> dict[str, Any]:
         """Archive/wipe pre-fix virtual paper & shadow history for a clean forward test marathon."""
@@ -1891,7 +1639,7 @@ class TradingOrchestrator:
         stages = self._stages_inside(best, entry, best.tp_price)
         changed = False
 
-        # 1) Pure Challenger (Raw): opens before filters & AI Supervisor veto for direct A/B comparison
+        # 1) Pure Challenger (Raw): opens before filters & discretionary filters for direct A/B comparison
         if sym not in self.shadow_raw_positions:
             self.shadow_raw_positions[sym] = ShadowPosition(
                 symbol=sym,
@@ -1926,13 +1674,6 @@ class TradingOrchestrator:
             if not self._entry_filter(entry_ctx, strategy_id=best.strategy_id, regime=regime.value).code:
                 size_mult = 1.0
                 allowed = True
-                reviewed = self.supervisor.active and (
-                    self.config.app.trading_mode != TradingMode.SHADOW_ONLY or self.config.supervisor.review_in_shadow
-                )
-                if reviewed:
-                    verdict = self.supervisor.evaluate_from_brief(sym, best.side, best.strategy_id, record_stats=False)
-                    allowed = verdict.allows_entry
-                    size_mult = max(0.1, min(1.0, verdict.size_multiplier))
                 if allowed:
                     self.shadow_positions[sym] = ShadowPosition(
                         symbol=sym,
@@ -2084,7 +1825,7 @@ class TradingOrchestrator:
         )
 
     async def stop_background_tasks(self) -> None:
-        tasks = self._bg_tasks | self._supervisor_tasks
+        tasks = self._bg_tasks
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -2128,11 +1869,9 @@ class TradingOrchestrator:
                 replay=(replay_trades, replay_x) if dry_run else None,
                 config_snapshot=config.model_dump(mode="json"), persist_snapshot=not dry_run,
             )
-            recent_trades = [] if research else await self.db.list_trades(limit=60, max_close_time=cutoff)
-            reflection = None if research else await self.reflector.reflect(recent_trades, config)
             self.training_phase = "training_and_validation"
             wfo = await self._training_compute(
-                self.optimizer.run, bars_map, config, reflection.patches if reflection else None,
+                self.optimizer.run, bars_map, config, None,
                 self.specs.copy(), champion_dl, champion_ml, config.evolution.param_window_bars,
                 ml_samples=samples,
             )
@@ -2157,8 +1896,7 @@ class TradingOrchestrator:
                             patches=wfo.best_patches,
                             challenger_oos=wfo.challenger_oos,
                             champion_oos=wfo.champion_oos,
-                            source="HYBRID" if reflection and reflection.patches else "WFO",
-                            reflection_id=reflection.report_id if reflection else None,
+                            source="WFO",
                         )
                         candidate_status = candidate.status
                         if candidate.status == "SHADOWING":
@@ -2170,15 +1908,11 @@ class TradingOrchestrator:
                             self.shadow_dl_net = wfo.trained_dl
                             self.shadow_ml_labeler = wfo.trained_ml
 
-            if reflection is not None:
-                reflection.gate_status = "IN_SHADOW" if candidate_status == "SHADOWING" else "REJECTED"
-                if not dry_run:
-                    await self.db.save_reflection(reflection)
             result = {
                 "status": "completed",
                 "challenger_status": candidate_status,
                 "challenger": candidate.model_dump(mode="json") if candidate else None,
-                "reflection": reflection.model_dump(mode="json") if reflection else None,
+                "reflection": None,  # legacy response field; no reflection is generated
                 "dl_train": wfo.dl_train_summary,
                 "ml_train": wfo.ml_train_summary,
                 "dl_decision": wfo.dl_decision,
@@ -2587,8 +2321,6 @@ class TradingOrchestrator:
             "killed": self.risk.killed,
             "kill_reason": self.kill_state.reason if self.risk.killed else "",
             "live_trading_enabled": self.env.allow_live_trading,
-            "supervisor": self.supervisor.status(),
-            "llm": self.llm_brief(),
             "entry_block_reason": self.entry_block_reason(),
             "evolution_running": self.evolution_running,
             "bridge_connected": stale_sec < 6.0,

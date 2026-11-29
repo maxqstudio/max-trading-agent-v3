@@ -141,7 +141,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
             </>
           ) : (
             <div className="p-4 rounded cockpit-sub text-xs text-[#8A9BB5]">
-              No active Challenger in Shadow Arena. Click <b>Run Evolution Cycle</b> to execute Purged WFO + DL/ML retrain + LLM post-mortem reflection.
+              No active Challenger in Shadow Arena. Click <b>Run Evolution Cycle</b> to execute Purged WFO + DL/ML retrain.
             </div>
           )}
         </div>
@@ -176,25 +176,6 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
         </div>
       </div>
 
-      <div className="cockpit-card rounded-lg p-3.5 space-y-2.5">
-        <h3 className="text-xs font-bold uppercase tracking-wider">LLM Post-Mortem Reflection Reports</h3>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-          {(evo?.reflections || []).length === 0 ? (
-            <div className="text-xs text-[#8A9BB5] p-3 rounded cockpit-sub">No post-mortem reflections yet. Trigger an evolution cycle to generate one.</div>
-          ) : (
-            (evo?.reflections || []).map((r: any) => (
-              <div key={r.report_id} className="p-3 rounded cockpit-sub space-y-1.5 text-xs">
-                <div className="flex justify-between mono">
-                  <span className="font-bold">{r.report_id} • {r.provider}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-[#8B5CF6]/20 text-[#8B5CF6] font-bold">{r.gate_status}</span>
-                </div>
-                <div className="font-medium">{r.finding}</div>
-                <div className="text-[#8A9BB5] mono">{r.evidence}</div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
     </div>
   );
 };

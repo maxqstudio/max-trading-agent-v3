@@ -116,14 +116,6 @@ export const api = {
   saveCosts: (body: Record<string, unknown>) => req<any>('/api/setup/costs', { method: 'PUT', body: JSON.stringify(body) }),
   saveFilters: (body: Record<string, unknown>) => req<any>('/api/setup/filters', { method: 'PUT', body: JSON.stringify(body) }),
   saveExits: (body: Record<string, unknown>) => req<any>('/api/setup/exits', { method: 'PUT', body: JSON.stringify(body) }),
-  saveLlmSetup: (body: Record<string, unknown>) => req<any>('/api/setup/llm', { method: 'PUT', body: JSON.stringify(body) }),
-  listModels: (provider: string, api_key = '', base_url = '') =>
-    req<any>('/api/setup/llm/models', { method: 'POST', body: JSON.stringify({ provider, api_key, base_url }) }),
-  testLlm: (provider?: string, model?: string, api_key = '', base_url = '') =>
-    req<any>('/api/setup/llm/test', { method: 'POST', body: JSON.stringify({ provider, model, api_key: api_key || undefined, base_url: base_url || undefined }) }),
-  saveSupervisorSetup: (body: Record<string, unknown>) =>
-    req<any>('/api/setup/supervisor', { method: 'PUT', body: JSON.stringify(body) }),
-  refreshSupervisorBrief: () => req<any>('/api/setup/supervisor/brief', { method: 'POST' }),
   triggerDemoSignal: (symbol: string) =>
     req<any>(`/api/demo/signal?symbol=${encodeURIComponent(symbol)}`, { method: 'POST' }),
 };
