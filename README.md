@@ -1,8 +1,8 @@
 # MAX Trading Agent V3 — Lite
 
-**M01: deterministic offline research foundation; not a deployable trading robot.**
+**M02: deterministic offline replay and research foundation; not a deployable trading robot.**
 
-CPU-first Quant + supervised ML, M1 entry context, M5 trend features, tick-oriented execution planned. No CNN, RL, LLM, external AI API, automatic broker orders or live promotion in the active V3 baseline. Normal and fixed minimum-lot Hit & Run are action alternatives, not independent AI agents. No Trade is the default without positive model evidence.
+CPU-first Quant + supervised ML, M1 entry context, M5 trend features, tick-first offline replay. No CNN, RL, LLM, external AI API, automatic broker orders or live promotion in the active V3 baseline. Normal and fixed minimum-lot Hit & Run are action alternatives, not independent AI agents. No Trade is the default without positive model evidence.
 
 ## Start
 ```sh
@@ -19,5 +19,7 @@ Quant strategy and indicator modules copied from [V2 main @ 80ffb5e](https://git
 - Seven imported research strategies, causal closed-bar candidate generation, Normal/fixed Hit & Run proposals and explicit abstention.
 - Fixed money targets are **gross research assumptions**, costs separately estimated; nominal defaults are examples, not live recommendations.
 - A lightweight HistGradientBoosting net-R regressor with chronological training cutoff, grouped opportunity weights and a research-only validation report.
-- Initial planner is individual-risk only; no portfolio admission, market replay/fills, persistent model registry, demo/MT5 transport or execution-ready Champion. Model prediction is not sufficient evidence of profit. Do not use for live trading.
+- Offline portfolio replay with explicit margin, paired virtual styles, deterministic Normal exit, fixed Hit & Run, simulated outcome ledger and read-only V2 import. No persistent model registry, real-time service, demo/MT5 transport or execution-ready Champion. Model prediction is not sufficient evidence of profit. Do not use for live trading.
 - See `docs/ROADMAP.md` for next gates.
+
+See [M02 replay contract](docs/M02.md) for CLI, assumptions and limitations.
