@@ -59,7 +59,7 @@ ai:
   ml_min_probability: 0.52
   ml_min_train_samples: 80
   bandit_forgetting_factor: 0.985
-  rl_exit_enabled: true
+  rl_exit_enabled: false  # legacy offline research only; live profit lock is independent
   rl_exit_be_trigger_r: 0.80
   rl_exit_trail_trigger_r: 1.25
   rl_exit_partial_trigger_r: 1.50

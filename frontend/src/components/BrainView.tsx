@@ -72,23 +72,12 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
     ctx.stroke();
   }, [data]);
 
-  const strats = ['liquidity_sweep', 'micro_breakout', 'ema_vwap_pullback', 'tick_imbalance', 'structure_shift', 'day_range_reversal', 'band_reversion'];
-  const stratLabels: Record<string, string> = {
-    liquidity_sweep: 'LiquiditySweep',
-    micro_breakout: 'MicroBreakout',
-    ema_vwap_pullback: 'EmaVwapPull',
-    tick_imbalance: 'TickImbalance',
-    structure_shift: 'StructureShift',
-    day_range_reversal: 'DayRangeRev',
-    band_reversion: 'BandReversion',
-  };
-
   return (
     <div className="space-y-3">
       <div className="cockpit-card rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-bold">4-Pillar Hybrid Brain Inspector (DL + ML + Dual RL)</h2>
-          <p className="text-xs text-[#8A9BB5]">Live Thompson Sampling Bandit weights, NumPy 1D-CNN Sequence Net, Calibrated Meta-Labeler & RL-2 Q-Table</p>
+          <h2 className="text-sm font-bold">Brain Inspector (DL + ML)</h2>
+          <p className="text-xs text-[#8A9BB5]">NumPy 1D-CNN Sequence Net and Calibrated Meta-Labeler</p>
         </div>
         <select
           value={sym}
@@ -102,46 +91,7 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-        <div className="xl:col-span-7 cockpit-card rounded-lg p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider">RL-1: Contextual Thompson Sampling Bandit ({sym})</h3>
-            <span className="px-2 py-0.5 rounded bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40 mono text-xs font-bold">ONLINE ADAPT</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#1F2D45] text-[#8A9BB5]">
-                  <th className="py-1.5 pr-2">Regime</th>
-                  {strats.map((s) => (
-                    <th key={s} className="py-1.5 px-2 text-center">{stratLabels[s]}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#1F2D45] mono">
-                {(data?.bandit_matrix || []).map((row: any) => (
-                  <tr key={row.regime}>
-                    <td className="py-2 pr-2 font-sans font-semibold">{human(row.regime)}</td>
-                    {strats.map((s) => {
-                      const pct = Math.round((row.weights?.[s] ?? 0.25) * 100);
-                      return (
-                        <td key={s} className="py-1.5 px-2 text-center">
-                          <div
-                            className="py-1 rounded font-bold"
-                            style={{ backgroundColor: `rgba(59, 130, 246, ${Math.min(0.45, pct / 100)})` }}
-                          >
-                            {pct}%
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="xl:col-span-5 cockpit-card rounded-lg p-3.5 space-y-3">
+        <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider">DL Pillar: NumPy 1D-CNN Sequence Net</h3>
             <span className="px-2 py-0.5 rounded bg-[#06B6D4]/15 text-[#06B6D4] border border-[#06B6D4]/40 mono text-xs font-bold">
@@ -173,7 +123,7 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-        <div className="xl:col-span-6 cockpit-card rounded-lg p-3.5 space-y-3">
+        <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider">ML Pillar: Calibrated HistGradientBoosting</h3>
             <span className="mono text-xs text-[#8A9BB5]">
@@ -198,36 +148,6 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
           </div>
         </div>
 
-        <div className="xl:col-span-6 cockpit-card rounded-lg p-3.5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider">RL-2: Q-Learning Dynamic Exit Policy</h3>
-            <span className="px-2 py-0.5 rounded bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40 mono text-xs font-bold">
-              MFE Capture {data?.rl_mfe_capture_pct ?? 68.5}%
-            </span>
-          </div>
-          <table className="w-full text-xs text-left border-collapse mono">
-            <thead>
-              <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                <th className="py-1.5 pr-2">Unrealized R</th>
-                <th className="py-1.5 px-2 text-center">1-3 Bars</th>
-                <th className="py-1.5 px-2 text-center">4-8 Bars</th>
-                <th className="py-1.5 px-2 text-center">9+ Bars</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1F2D45]">
-              {(data?.rl_exit_grid || []).map((r: any) => (
-                <tr key={r.r_bucket}>
-                  <td className="py-2 pr-2 font-sans font-semibold">{r.r_bucket}</td>
-                  {(r.bars || []).map((act: string, idx: number) => (
-                    <td key={idx} className="py-2 px-2 text-center">
-                      <span className="px-2 py-0.5 rounded cockpit-sub font-bold text-[#06B6D4]">{act}</span>
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </div>
     </div>
   );

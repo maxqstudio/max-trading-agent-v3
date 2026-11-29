@@ -384,7 +384,7 @@ export default function App() {
                           <th className="py-1.5 px-2">Side / Lot</th>
                           <th className="py-1.5 px-2">Entry → Live</th>
                           <th className="py-1.5 px-2">P&L</th>
-                          <th className="py-1.5 px-2">RL-2 Exit</th>
+                          <th className="py-1.5 px-2">SL / TP</th>
                           <th className="py-1.5 px-2 text-right">Action</th>
                         </tr>
                       </thead>
@@ -408,7 +408,7 @@ export default function App() {
                               <td className="py-2 px-2 mono"><span className={`px-1.5 py-0.5 rounded font-bold ${p.side === 'BUY' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#EF4444]/15 text-[#EF4444]'}`}>{p.side}</span> {p.volume}</td>
                               <td className="py-2 px-2 mono">{p.open_price} → <b>{p.current_price}</b></td>
                               <td className={`py-2 px-2 mono font-bold ${p.profit >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}</td>
-                              <td className="py-2 px-2"><span className="px-1.5 py-0.5 rounded bg-[#06B6D4]/15 text-[#06B6D4] mono font-bold">{human(p.rl_exit_action)}</span></td>
+                              <td className="py-2 px-2 mono text-[#8A9BB5]">SL {p.sl} / TP {p.tp}</td>
                               <td className="py-2 px-2 text-right">
                                 <button
                                   onClick={async () => {

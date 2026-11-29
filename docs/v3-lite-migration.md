@@ -7,3 +7,11 @@ Source: exact V2 baseline restored at aa760e9260ada235251c259781223bb8c4cfe74c. 
 - Removed tests for retired runtime/API behavior, added tests for unavailable endpoints, unchanged credentials, deterministic filters and no provider attachment. Legacy provider-specific isolated tests remain. Existing historical rows/config fields are not deleted.
 - CNN, RL, bandit and legacy Hit & Run behavior are still present; next in-place pruning must handle their shared call graph, dataset schema, model artifacts and compatible UI. Do not label this a complete Lite release.
 - No UI redesign, broker orders, deployment or promotion. Imported V2 live mode remains subject to existing hard safety; do not use this intermediate branch with real accounts.
+
+
+## Step 2 — retire active Bandit and RL exits
+
+- Existing strategy scans now rank by confidence with a stable strategy/side tie-break, including shadow and causal replay. No active stochastic strategy weighting or Bandit/RL updates, restoration or writes.
+- Normal positions retain the existing deterministic ProfitLock and staged targets. Legacy Hit & Run exits remain pending replacement by fixed brackets. Removed RL discretionary partial closes, immediate exits and secondary stop moves. Protection no longer depends on the legacy RL enable flag.
+- Risk sizing ignores the legacy bandit weight argument; historical journal fields remain readable. Replay uses configured Normal BE/trailing settings, not RL thresholds. WFO no longer searches retired RL thresholds.
+- Removed active RL/Bandit diagnostics from the existing Brain and Cockpit UI. Historical exit trace remains readable in Forensics. Standalone historical RL research modules, scripts and isolated tests are retained for now; not part of the live orchestration or active WFO. CNN, adaptive style/filter/tuner and joint ML migration remain unfinished. No demo/live activation or deployment.

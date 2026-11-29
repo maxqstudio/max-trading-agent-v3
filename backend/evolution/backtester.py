@@ -36,7 +36,7 @@ class CausalBacktester:
     - Signals evaluated strictly on closed bar i.
     - Entries filled on next bar (i+1) open + Bid/Ask spread + slippage penalty.
     - Intrabar SL/TP evaluated pessimistically (SL checked before TP if both touched).
-    - Tracks exact MAE/MFE in R-multiples and applies BE / ATR trailing exits.
+    - Tracks exact MAE/MFE in R-multiples and applies deterministic BE / R-distance trailing exits.
     """
 
     def __init__(
@@ -68,8 +68,8 @@ class CausalBacktester:
         max_dd_pct = 0.0
         risk_pct = config.risk.risk_per_trade_pct
         max_sp_atr = config.risk.max_spread_atr_ratio
-        be_r = config.ai.rl_exit_be_trigger_r
-        trail_r = config.ai.rl_exit_trail_trigger_r
+        be_r = config.exits.be_at_r
+        trail_r = config.exits.trail_start_r
 
         for symbol, bars in bars_by_symbol.items():
             if len(bars) < 60:
@@ -107,7 +107,7 @@ class CausalBacktester:
                     continue
 
                 # Select strongest signal on bar i
-                best_sig = max(sigs, key=lambda s: s.confidence)
+                best_sig = max(sigs, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
 
                 # Mirror live P0 entry guards so ML meta-samples & WFO train on clean setups
                 flt = config.filters
@@ -190,13 +190,13 @@ class CausalBacktester:
                         # Dynamic BE / Trailing update at bar close for subsequent bar
                         close_r = (b.close - entry) / risk_dist
                         if close_r >= trail_r:
-                            new_sl = b.close - 0.65 * assess.indicators.atr14
+                            new_sl = b.close - config.exits.trail_dist_r * risk_dist
                             if new_sl > cur_sl:
                                 cur_sl = new_sl
                                 if rl_trace[-1] != "TIGHT_TRAIL":
                                     rl_trace.append("TIGHT_TRAIL")
                         elif close_r >= be_r and cur_sl < entry:
-                            cur_sl = entry + 0.05 * risk_dist
+                            cur_sl = entry + config.exits.be_offset_r * risk_dist + spread_price + comm_px
                             rl_trace.append("MOVE_BE")
                     else:
                         adv_r = (entry - b.high) / risk_dist
@@ -215,13 +215,13 @@ class CausalBacktester:
                             break
                         close_r = (entry - (b.close + spread_price)) / risk_dist
                         if close_r >= trail_r:
-                            new_sl = b.close + spread_price + 0.65 * assess.indicators.atr14
+                            new_sl = b.close + spread_price + config.exits.trail_dist_r * risk_dist
                             if new_sl < cur_sl:
                                 cur_sl = new_sl
                                 if rl_trace[-1] != "TIGHT_TRAIL":
                                     rl_trace.append("TIGHT_TRAIL")
                         elif close_r >= be_r and cur_sl > entry:
-                            cur_sl = entry - 0.05 * risk_dist
+                            cur_sl = entry - (config.exits.be_offset_r * risk_dist + spread_price + comm_px)
                             rl_trace.append("MOVE_BE")
                     exit_price = b.close
                     exit_bar_idx = j

@@ -27,7 +27,6 @@ from backend.core.models import (
     MQLHardGuardTelemetry,
     OrderAction,
     OrderCommand,
-    RLExitAction,
     Side,
     SymbolSpec,
     TickSnapshot,
@@ -35,7 +34,6 @@ from backend.core.models import (
     TradingMode,
     utc_now_ms,
 )
-from backend.evolution.bandit import ContextualBanditRL
 from backend.evolution.champion_gate import ChampionChallengerGate
 from backend.evolution.experience_hub import UnifiedExperienceHub
 from backend.evolution.experience_integrity import entry_provenance
@@ -46,7 +44,6 @@ from backend.engine.hitrun_stop import Ghost, HitRunArm, HitRunPlan, HitRunTuner
 from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff
 from backend.evolution.optimizer import PurgedWalkForwardOptimizer
 from backend.evolution.pretrain import build_training_audit
-from backend.evolution.rl_exit_agent import RLExitAgent
 from backend.evolution.sequence_net import SequenceConvNet
 from backend.features.dataset import build_sequence_tensor, extract_meta_features
 from backend.features.htf import alignment, htf_bias, session_of
@@ -102,8 +99,8 @@ PAPER_BOOKS: dict[str, str] = {
 PAPER_LABELS: dict[str, str] = {
     "normal": "Normal",
     "hitrun": "Hit & Run",
-    "raw": "No Veto (Normal)",
-    "raw_hitrun": "No Veto (Hit & Run)",
+    "raw": "Raw (Normal)",
+    "raw_hitrun": "Raw (Hit & Run)",
 }
 # Normal and Hit & Run open only what the supervisor + filters allowed.
 # Raw books ("raw" and "raw_hitrun") open every risk-approved setup (2x2 matrix).
@@ -192,11 +189,6 @@ class TradingOrchestrator:
         self.ml_labeler = CalibratedMetaLabeler()
         self.shadow_dl_net: SequenceConvNet | None = None
         self.shadow_ml_labeler: CalibratedMetaLabeler | None = None
-        self.bandit = ContextualBanditRL(forgetting_factor=config.ai.bandit_forgetting_factor)
-        self.rl_exit = RLExitAgent(
-            be_trigger_r=config.ai.rl_exit_be_trigger_r,
-            trail_trigger_r=config.ai.rl_exit_trail_trigger_r,
-        )
         self.optimizer = PurgedWalkForwardOptimizer()
         self.training_executor: ProcessPoolExecutor | None = None
         self._research_task: asyncio.Task | None = None
@@ -241,14 +233,6 @@ class TradingOrchestrator:
             saved_bars = await self.db.load_recent_bars(sym, "M1", limit=BAR_BUFFER)
             if saved_bars:
                 self.bars[sym].extend(saved_bars)
-
-        bandit_kv = await self.db.get_kv("bandit_state")
-        if bandit_kv:
-            self.bandit.load_dict(bandit_kv)
-
-        rl_kv = await self.db.get_kv("rl_exit_state")
-        if rl_kv:
-            self.rl_exit.load_dict(rl_kv)
 
         snaps = await self.db.list_snapshots()
         if snaps:
@@ -334,8 +318,6 @@ class TradingOrchestrator:
         self.risk.config = cfg.risk
         self.shields.config = cfg.shields
         self.suite = StrategySuite.from_config(cfg)
-        self.rl_exit.be_trigger_r = cfg.ai.rl_exit_be_trigger_r
-        self.rl_exit.trail_trigger_r = cfg.ai.rl_exit_trail_trigger_r
 
     def apply_champion_config(self, champion_cfg: TradingConfig) -> TradingConfig:
         """Apply evolved strategy/AI/risk params while preserving user Setup settings (local.yaml)."""
@@ -453,7 +435,7 @@ class TradingOrchestrator:
             now_sec,
             req.broker_closes,
         )
-        # 3. Online learning on every newly closed live trade (RL-1 Bandit + RL-2 Exit + Rollback Guard)
+        # 3. Online learning on every newly closed live trade and rollback guard
         if closed_trades:
             await self._learn_broker_costs(closed_trades)
         for tr in closed_trades:
@@ -471,20 +453,6 @@ class TradingOrchestrator:
                 await self.db.save_trade(tr)
             self._recent_closed.append(tr)
             self.risk.record_trade_outcome(tr.pnl_money, now_sec)
-            # With paper on, the bandit and RL exit learn from the "No Veto" book instead, which
-            # sees every setup (MT5 only sees what the supervisor approved, and would double count).
-            if not self.config.paper.enabled:
-                self.bandit.update(tr.symbol, tr.regime, tr.strategy_id, tr.pnl_r)
-                self.rl_exit.update_from_closed_trade(
-                    peak_r=tr.mfe_r,
-                    realized_r=tr.pnl_r,
-                    bars_held=max(1, (tr.close_time - tr.open_time) // 60),
-                    regime=tr.regime,
-                    dl_aligned=tr.dl_confidence >= 0.5,
-                    last_action=RLExitAction.MOVE_BE if "MOVE_BE" in tr.rl_exit_trace else RLExitAction.HOLD,
-                )
-                await self.db.set_kv("bandit_state", self.bandit.to_dict(), now_ms)
-                await self.db.set_kv("rl_exit_state", self.rl_exit.to_dict(), now_ms)
             await self._log_decision(
                 DecisionEvent(
                     symbol=tr.symbol,
@@ -548,7 +516,7 @@ class TradingOrchestrator:
                 buf.extend(ordered)
             self._last_backfill_ts = time.monotonic()
 
-        # 5. Ingest newly closed bars & run full 4-Pillar AI scan on closed bars
+        # 5. Ingest newly closed bars & run strategy and model scan on closed bars
         if req.closed_bars:
             await self.db.save_bars(req.closed_bars)
             for bar in req.closed_bars:
@@ -560,9 +528,9 @@ class TradingOrchestrator:
         # 5b. Auto-train DL/ML once startup backfill finishes streaming (or enough live bars accumulate)
         self._maybe_trigger_auto_warmup()
 
-        # 6. Run RL-2 Dynamic Exit management on all open live positions
-        if self.config.ai.rl_exit_enabled and not self.risk.killed:
-            await self._manage_open_positions_with_rl_exit(now_ms)
+        # 6. Deterministic exits are independent of retired RL configuration.
+        if not self.risk.killed:
+            await self._manage_open_positions_deterministic(now_ms)
 
         # 7. Periodically record equity curve
         if now_ms - self._last_eq_record_ms >= 5000:
@@ -667,10 +635,9 @@ class TradingOrchestrator:
             )
             return
 
-        # Pillar 3a (RL-1): Contextual Thompson Bandit selects highest-weighted signal
-        weights = self.bandit.get_weights(sym, assess.regime, explore=True)
-        best_sig = max(signals, key=lambda s: s.confidence * (0.5 + weights.get(s.strategy_id, 0.25)))
-        b_weight = weights.get(best_sig.strategy_id, 0.25)
+        # Deterministic confidence ranking; no stochastic exploration or learned strategy weights.
+        best_sig = max(signals, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
+        b_weight = 0.25  # neutral legacy journal field, not a learned weight
 
         # Pillar 2 (ML): Calibrated Meta-Labeler predicts P(win)
         spread_price = spread_pts * spec.point
@@ -836,7 +803,7 @@ class TradingOrchestrator:
         if queued:
             self.active_thought = (
                 f"FIRING {sym} {best_sig.side.value} {volume} lot via {best_sig.strategy_id} "
-                f"(ML {ml_prob:.0%}, DL {dl_align:.0%}, Bandit {b_weight:.0%})"
+                f"(ML {ml_prob:.0%}, DL {dl_align:.0%})"
             )
             await self._log_decision(
                 DecisionEvent(
@@ -1219,16 +1186,6 @@ class TradingOrchestrator:
     async def _learn_from_unvetoed(self, p: ShadowPosition, r: float, pnl: float, now_sec: int) -> None:
         """Online learning from a closed "No Veto" trade. The labels are market results only;
         the historical veto metadata is never a training target (it is only counted for the scoreboard)."""
-        self.bandit.update(p.symbol, p.regime, p.strategy_id, r)
-        moved_to_be = (p.sl >= p.entry_price) if p.side == Side.BUY else (0 < p.sl <= p.entry_price)
-        self.rl_exit.update_from_closed_trade(
-            peak_r=p.mfe_r,
-            realized_r=r,
-            bars_held=max(1, (now_sec - p.open_time) // 60),
-            regime=p.regime,
-            dl_aligned=p.dl_conf >= 0.5,
-            last_action=RLExitAction.MOVE_BE if moved_to_be else RLExitAction.HOLD,
-        )
         if p.session:
             self.filter_learner.record(p.htf_m15, p.htf_h1, p.session, r, ichi=p.ichi_m15)
             await self.db.set_kv("filter_stats", self.filter_learner.to_dict(), utc_now_ms())
@@ -1239,8 +1196,6 @@ class TradingOrchestrator:
         st["sum_r"] = round(st["sum_r"] + r, 4)
         st["sum_money"] = round(st["sum_money"] + pnl, 2)
         now_ms = utc_now_ms()
-        await self.db.set_kv("bandit_state", self.bandit.to_dict(), now_ms)
-        await self.db.set_kv("rl_exit_state", self.rl_exit.to_dict(), now_ms)
         await self.db.set_kv("veto_stats", self.veto_stats, now_ms)
 
     def _entry_filter(self, ctx: dict[str, Any], *, strategy_id: str = "", regime: str = ""):
@@ -1305,14 +1260,6 @@ class TradingOrchestrator:
         self.hitrun_tuner = HitRunTuner(min_samples=self.config.paper.hit_run.adaptive_min_samples)
         self.filter_learner = FilterLearner(min_samples=self.config.filters.min_samples)
         now_ms = utc_now_ms()
-        if reset_learners:
-            self.bandit = ContextualBanditRL(forgetting_factor=self.config.ai.bandit_forgetting_factor)
-            self.rl_exit = RLExitAgent(
-                be_trigger_r=self.config.ai.rl_exit_be_trigger_r,
-                trail_trigger_r=self.config.ai.rl_exit_trail_trigger_r,
-            )
-            await self.db.set_kv("bandit_state", self.bandit.to_dict(), now_ms)
-            await self.db.set_kv("rl_exit_state", self.rl_exit.to_dict(), now_ms)
         await self._save_paper()
         await self._save_arena()
         await self.db.set_kv("veto_stats", self.veto_stats, now_ms)
@@ -1386,7 +1333,7 @@ class TradingOrchestrator:
         # "equity"/"positions" keep the earlier shape (Normal book) for older dashboard code.
         return {"equity": normal["equity"], "positions": [p for b in books.values() for p in b["positions"]], "books": books}
 
-    async def _manage_open_positions_with_rl_exit(self, now_ms: int) -> None:
+    async def _manage_open_positions_deterministic(self, now_ms: int) -> None:
         for pos in self.open_positions:
             meta = self.order_sm.active_positions.get(pos.ticket)
             if meta is None:
@@ -1397,8 +1344,7 @@ class TradingOrchestrator:
                 if meta.side == Side.BUY
                 else (meta.entry_price - pos.current_price) / meta.initial_risk_price
             )
-            # Profit lock first: BE at +be_at_r, trail from +trail_start_r. Independent of the RL
-            # agent, which only moved to BE at +0.8R and let +0.5R trades fall back to a full loss.
+            # Deterministic profit lock: BE and trailing use the configured exit policy.
             tk = self.ticks.get(pos.symbol)
             spread_px = (tk.ask - tk.bid) if tk and tk.ask > tk.bid else 0.0
             comm_px = self._commission_price(pos.symbol, spec, live_comm=meta.commission, live_vol=pos.volume)
@@ -1486,96 +1432,6 @@ class TradingOrchestrator:
                         )
                     continue
 
-            dl = self.dl_preds.get(pos.symbol, DLPrediction())
-            dl_aligned = (dl.prob_up >= dl.prob_down) if meta.side == Side.BUY else (dl.prob_down >= dl.prob_up)
-
-            action = self.rl_exit.select_action(
-                unrealized_r=cur_r,
-                bars_held=meta.bars_held,
-                regime=meta.regime,
-                dl_aligned=dl_aligned,
-                already_at_be=meta.already_at_be,
-                already_partial=meta.already_partial,
-            )
-            meta.last_rl_action = action
-            pos.rl_exit_action = action
-
-            if action == RLExitAction.MOVE_BE and not meta.already_at_be:
-                be_buf = 0.06 * meta.initial_risk_price + spread_px + comm_px
-                be_sl = (
-                    round(meta.entry_price + be_buf, spec.digits)
-                    if meta.side == Side.BUY
-                    else round(meta.entry_price - be_buf, spec.digits)
-                )
-                meta.already_at_be = True
-                meta.rl_trace.append("MOVE_BE")
-                self.order_sm.enqueue(
-                    OrderCommand(
-                        action=OrderAction.MODIFY,
-                        symbol=pos.symbol,
-                        broker_symbol=spec.broker_symbol,
-                        ticket=pos.ticket,
-                        sl=be_sl,
-                        tp=pos.tp,
-                        expires_at_ms=now_ms + 3000,
-                    )
-                )
-                await self._log_decision(
-                    DecisionEvent(
-                        symbol=pos.symbol,
-                        category="EXEC",
-                        tag="RL-2 MOVE_BE",
-                        strategy_id=meta.strategy_id,
-                        message=f"Moved #{pos.ticket} SL to Breakeven ({be_sl}) at +{cur_r:.2f}R",
-                    )
-                )
-            elif action == RLExitAction.TIGHT_TRAIL:
-                trail_sl = (
-                    round(pos.current_price - 0.55 * meta.initial_risk_price, spec.digits)
-                    if meta.side == Side.BUY
-                    else round(pos.current_price + 0.55 * meta.initial_risk_price, spec.digits)
-                )
-                improves = (meta.side == Side.BUY and trail_sl > pos.sl + spec.point * 5) or (
-                    meta.side == Side.SELL and (pos.sl == 0 or trail_sl < pos.sl - spec.point * 5)
-                )
-                if improves:
-                    meta.already_at_be = True
-                    if meta.rl_trace[-1] != "TIGHT_TRAIL":
-                        meta.rl_trace.append("TIGHT_TRAIL")
-                    self.order_sm.enqueue(
-                        OrderCommand(
-                            action=OrderAction.MODIFY,
-                            symbol=pos.symbol,
-                            broker_symbol=spec.broker_symbol,
-                            ticket=pos.ticket,
-                            sl=trail_sl,
-                            tp=pos.tp,
-                            expires_at_ms=now_ms + 3000,
-                        )
-                    )
-            elif action == RLExitAction.PARTIAL_50 and not meta.already_partial and pos.volume >= spec.volume_min * 2:
-                meta.already_partial = True
-                meta.rl_trace.append("PARTIAL_50")
-                self.order_sm.enqueue(
-                    OrderCommand(
-                        action=OrderAction.PARTIAL_CLOSE,
-                        symbol=pos.symbol,
-                        broker_symbol=spec.broker_symbol,
-                        ticket=pos.ticket,
-                        expires_at_ms=now_ms + 3000,
-                    )
-                )
-            elif action == RLExitAction.EXIT_NOW and cur_r < -0.25 and meta.bars_held >= 9:
-                meta.rl_trace.append("EXIT_NOW")
-                self.order_sm.enqueue(
-                    OrderCommand(
-                        action=OrderAction.CLOSE,
-                        symbol=pos.symbol,
-                        broker_symbol=spec.broker_symbol,
-                        ticket=pos.ticket,
-                        expires_at_ms=now_ms + 3000,
-                    )
-                )
 
     async def _scan_shadow_challenger(
         self,
@@ -1600,7 +1456,7 @@ class TradingOrchestrator:
         sigs = self.shadow_suite.scan_all(sym, bars, snap, regime, context={"prev_day": prev_day, "htf_m15": htf[0], "htf_h1": htf[1]})
         if not sigs:
             return
-        best = max(sigs, key=lambda s: s.confidence)
+        best = max(sigs, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
         spread_px = spread_pts * spec.point
         if (spread_px / max(snap.atr14, 1e-9)) > shadow_cfg.risk.max_spread_atr_ratio:
             return
@@ -1662,7 +1518,7 @@ class TradingOrchestrator:
             )
             changed = True
 
-        # 2) Supervised Challenger (AI Veto): passes P0 Entry Filters + shared 0ms AI Supervisor DeskBrief
+        # 2) Filtered Challenger: passes P0 Entry Filters
         if sym not in self.shadow_positions:
             side_sign = 1.0 if best.side == Side.BUY else -1.0
             entry_ctx = {
@@ -2265,7 +2121,7 @@ class TradingOrchestrator:
             regime=self.regimes.get(sym, MarketRegime.RANGING),
             ml_confidence=0.72,
             dl_confidence=max(dl.prob_up, dl.prob_down, 0.65),
-            bandit_weight=0.32,
+            bandit_weight=0.25,
             spread_at_entry=tick.spread_points,
         )
         if ok:

@@ -123,3 +123,46 @@ def test_selector_needs_evidence_before_switching():
     # Unseen regime falls back to the symbol's own evidence.
     assert sel.choose("EURUSD", "VOLATILE").scope == "symbol"
     assert any(r["key"] == "All" for r in sel.table())
+
+
+def test_lite_normal_live_profit_lock_independent_of_retired_rl_flag(tmp_path: Path):
+    from backend.core.models import LivePosition, OrderAction
+
+    cfg = load_trading_config(local_path=None)
+    cfg.app.database_path = str(tmp_path / "b.db")
+    cfg.app.snapshots_dir = str(tmp_path / "s")
+    cfg.app.kill_switch_path = str(tmp_path / "k.json")
+    cfg.ai.rl_exit_enabled = False  # legacy flag cannot disable deterministic protection
+    cfg.exits.adaptive = False
+    env = EnvSettings(_env_file=None)
+    db = Database(cfg.app.database_path)
+    orch = TradingOrchestrator(cfg, env, db)
+    pos = LivePosition(ticket=777, symbol="XAUUSD", side=Side.BUY, volume=0.1,
+                       open_price=2650.0, current_price=2655.0, sl=2645.0,
+                       tp=2660.0, profit=50.0, open_time=1000)
+    orch.open_positions, _ = orch.order_sm.reconcile_positions(
+        [pos], orch.specs, "test", 1060)
+    meta = orch.order_sm.active_positions[777]
+    meta.exit_style = "normal"
+    meta.mfe_r = 1.0
+
+    async def run():
+        await db.connect()
+        try:
+            await orch._manage_open_positions_deterministic(utc_now_ms())
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+    cmds = list(orch.order_sm._queue)
+    assert len(cmds) == 1 and cmds[0].action == OrderAction.MODIFY
+    assert cmds[0].sl > pos.open_price and cmds[0].tp == pos.tp
+    assert not hasattr(orch, "rl_exit") and not hasattr(orch, "bandit")
+
+
+def test_lite_position_risk_independent_of_legacy_bandit_weight():
+    from backend.core.config import RiskConfig
+    from backend.risk.manager import PortfolioRiskManager
+
+    risk = PortfolioRiskManager(RiskConfig(half_kelly_enabled=True))
+    assert risk.compute_dynamic_risk_pct(.7, 0.0) == risk.compute_dynamic_risk_pct(.7, 1.0)

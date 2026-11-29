@@ -36,7 +36,7 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
       <div className="cockpit-card rounded-lg p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold">Trade Forensics Journal (Click Row for MAE/MFE & RL Exit Trace)</h2>
+            <h2 className="text-sm font-bold">Trade Forensics Journal (Click Row for MAE/MFE & Exit Trace)</h2>
             <p className="text-xs text-[#8A9BB5]">Actual slippage, commission, AI scores at entry, and MAE/MFE profile</p>
           </div>
           <div className="flex gap-2 text-xs">
@@ -112,7 +112,7 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
                                 <div className="mono text-[#8A9BB5]">Slip: {t.slippage_points}pt • Comm: ${t.commission.toFixed(2)} • Exit: {human(t.exit_reason)}</div>
                               </div>
                               <div>
-                                <div className="font-bold mb-1">RL-2 Exit Trace</div>
+                                <div className="font-bold mb-1">Exit Trace</div>
                                 <div className="mono text-[#06B6D4]">{humanText(t.rl_exit_trace)}</div>
                               </div>
                             </div>

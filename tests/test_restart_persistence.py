@@ -58,10 +58,12 @@ def test_paper_position_survives_restart_and_closes_into_journal(tmp_path: Path)
             assert orch.shadow_equity == 10123.45
             await orch._update_paper_positions_on_tick(tick("XAUUSD", 2655.50, 2655.70), int(utc_now_ms() // 1000))
             assert all("XAUUSD" not in b.positions for b in orch.paper_books.values())
-            # The rejected setup still taught the bandit (market outcome only) and is on the scoreboard.
+            # Legacy veto metadata remains readable; retired learners must not be restored or written.
             assert [r["verdict"] for r in orch.veto_scoreboard()] == ["REJECT"]
             assert orch.veto_scoreboard()[0]["avg_r"] > 0
-            assert orch.bandit.to_dict()
+            assert not hasattr(orch, "bandit") and not hasattr(orch, "rl_exit")
+            assert await db.get_kv("bandit_state") is None
+            assert await db.get_kv("rl_exit_state") is None
             trades = await db.list_trades(version_id=PAPER_VERSION)
             mt5_only = await db.list_trades(is_shadow=False, exclude_version_prefix="PAPER")
             return orch.paper_books["normal"].equity, [trades, mt5_only]

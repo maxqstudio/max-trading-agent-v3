@@ -81,7 +81,8 @@ def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path:
             assert len(st["radar"]) == 4
 
             brain = client.get("/api/brain?symbol=XAUUSD").json()
-            assert len(brain["bandit_matrix"]) == 5
+            assert "bandit_matrix" not in brain and "rl_exit_grid" not in brain
+            assert "ml_diagnostics" in brain and "dl_prediction" in brain
 
             # 5. Trigger Full Self-Improvement Cycle (Reflection + Purged WFO + DL/ML + Monte Carlo)
             evo = client.post("/api/evolution/run").json()

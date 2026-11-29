@@ -113,9 +113,8 @@ class PortfolioRiskManager:
             b = self._rolling_payoff
             kelly = (p * b - (1.0 - p)) / max(b, 0.25)
             half_kelly_pct = max(0.0, 0.5 * kelly * 100.0)
-            # Blend base risk with half-Kelly gently scaled by bandit weight
-            weight_scale = 0.75 + 0.5 * min(1.0, max(0.0, bandit_weight * 2.0))
-            target = min(base * weight_scale, max(self.config.min_risk_pct, half_kelly_pct * 0.15))
+            # Bandit weight is retained only as a legacy call argument. It cannot alter sizing.
+            target = min(base, max(self.config.min_risk_pct, half_kelly_pct * 0.15))
         else:
             target = base
         return round(max(self.config.min_risk_pct, min(self.config.max_risk_pct, target)), 4)
