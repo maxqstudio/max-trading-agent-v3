@@ -1,0 +1,224 @@
+{
+  "review_baseline": "5d6f357fc7f2054702f573c7f01782d35bc7c2be",
+  "archived_version2_validation": {
+    "baseline": {
+      "run_id": "7920690c612635cfc3c1af6a7cc04757d9689795a1d0fdde8bb01c78ee2a7c8b",
+      "mode": "VALIDATION",
+      "completed": true,
+      "cursor": 960,
+      "trades": 11,
+      "net_money": -364.8499999999656,
+      "counts": {
+        "BLOCK": 264,
+        "CLOSE": 154,
+        "OPEN": 11,
+        "TRANSITION": 56
+      },
+      "policy_hash": "135cb0326c5cb9556dbd868864080571bb06eca1a59af6cfd98448fd252e741e",
+      "evidence": "INSUFFICIENT_EVIDENCE",
+      "candidate_status": "OFFLINE_ONLY",
+      "market": {
+        "EURUSD": "M1_OHLC_STOP_FIRST",
+        "GBPUSD": "M1_OHLC_STOP_FIRST",
+        "USDJPY": "M1_OHLC_STOP_FIRST",
+        "XAUUSD": "M1_OHLC_STOP_FIRST"
+      },
+      "expectancy_r": -0.7738932100384212,
+      "average_pnl_per_trade": -33.16818181817869,
+      "initial_risk_exposure": {
+        "total": 469.5199999999883,
+        "average": 42.683636363635294,
+        "maximum_individual": 44.51999999999542,
+        "basis": "initial risk of closed reference trades; not concurrent portfolio exposure"
+      },
+      "transaction_costs": {
+        "total": 57.34000000000001,
+        "average": 5.212727272727274,
+        "basis": "estimated commission plus incurred spread/slippage on closed reference trades"
+      },
+      "metric_basis": "closed reference trades only"
+    },
+    "candidate": {
+      "run_id": "02202f721c0e3b5a15b590d6c709c1f0d5d9a07fb21155c94a63f2c901ef71c5",
+      "mode": "VALIDATION",
+      "completed": true,
+      "cursor": 960,
+      "trades": 10,
+      "net_money": -356.4499999999798,
+      "counts": {
+        "BLOCK": 267,
+        "CLOSE": 140,
+        "OPEN": 10,
+        "TRANSITION": 54
+      },
+      "policy_hash": "7d481515e620b4dba1f9e76f02b399c71ea87fbf841644a55602a3cfb9c3710d",
+      "evidence": "INSUFFICIENT_EVIDENCE",
+      "candidate_status": "OFFLINE_ONLY",
+      "market": {
+        "EURUSD": "M1_OHLC_STOP_FIRST",
+        "GBPUSD": "M1_OHLC_STOP_FIRST",
+        "USDJPY": "M1_OHLC_STOP_FIRST",
+        "XAUUSD": "M1_OHLC_STOP_FIRST"
+      },
+      "expectancy_r": -0.832991689010434,
+      "average_pnl_per_trade": -35.64499999999798,
+      "initial_risk_exposure": {
+        "total": 427.6799999999938,
+        "average": 42.76799999999938,
+        "maximum_individual": 44.51999999999542,
+        "basis": "initial risk of closed reference trades; not concurrent portfolio exposure"
+      },
+      "transaction_costs": {
+        "total": 50.86000000000001,
+        "average": 5.086,
+        "basis": "estimated commission plus incurred spread/slippage on closed reference trades"
+      },
+      "metric_basis": "closed reference trades only"
+    }
+  },
+  "replay_version": 3,
+  "training": {
+    "run_id": "99314826df0475aaaa8f8c91eff425c92b72f453d0ed2ff6c06ded174e75d32b",
+    "mode": "TRAIN",
+    "completed": true,
+    "cursor": 960,
+    "trades": 19,
+    "net_money": -146.3062000000012,
+    "counts": {
+      "BLOCK": 274,
+      "CLOSE": 263,
+      "OPEN": 19,
+      "TRANSITION": 116
+    },
+    "policy_hash": "9d8edd334806f2698ce12717f320e67e9f0df263bab3f202dc7d15b435976f1c",
+    "evidence": "INSUFFICIENT_EVIDENCE",
+    "candidate_status": "OFFLINE_ONLY",
+    "market": {
+      "EURUSD": "M1_OHLC_STOP_FIRST",
+      "GBPUSD": "M1_OHLC_STOP_FIRST",
+      "USDJPY": "M1_OHLC_STOP_FIRST",
+      "XAUUSD": "M1_OHLC_STOP_FIRST"
+    },
+    "expectancy_r": -0.17892399485696017,
+    "average_pnl_per_trade": -7.700326315789537,
+    "initial_risk_exposure": {
+      "total": 825.4899999999946,
+      "average": 43.446842105262874,
+      "maximum_individual": 47.84000000000165,
+      "basis": "initial risk of closed reference trades; not concurrent portfolio exposure"
+    },
+    "transaction_costs": {
+      "total": 84.83,
+      "average": 4.464736842105263,
+      "basis": "estimated commission plus incurred spread/slippage on closed reference trades"
+    },
+    "metric_basis": "closed reference trades only"
+  },
+  "validation": {
+    "comparison": {
+      "baseline": {
+        "run_id": "c706775151c319ef9ea1e698d2873e5720335945bf2665fc9e439895559018c3",
+        "mode": "VALIDATION",
+        "completed": true,
+        "cursor": 960,
+        "trades": 11,
+        "net_money": -364.8499999999656,
+        "counts": {
+          "BLOCK": 264,
+          "CLOSE": 154,
+          "OPEN": 11,
+          "TRANSITION": 56
+        },
+        "policy_hash": "135cb0326c5cb9556dbd868864080571bb06eca1a59af6cfd98448fd252e741e",
+        "evidence": "INSUFFICIENT_EVIDENCE",
+        "candidate_status": "OFFLINE_ONLY",
+        "market": {
+          "EURUSD": "M1_OHLC_STOP_FIRST",
+          "GBPUSD": "M1_OHLC_STOP_FIRST",
+          "USDJPY": "M1_OHLC_STOP_FIRST",
+          "XAUUSD": "M1_OHLC_STOP_FIRST"
+        },
+        "expectancy_r": -0.7738932100384212,
+        "average_pnl_per_trade": -33.16818181817869,
+        "initial_risk_exposure": {
+          "total": 469.5199999999883,
+          "average": 42.683636363635294,
+          "maximum_individual": 44.51999999999542,
+          "basis": "initial risk of closed reference trades; not concurrent portfolio exposure"
+        },
+        "transaction_costs": {
+          "total": 57.34000000000001,
+          "average": 5.212727272727274,
+          "basis": "estimated commission plus incurred spread/slippage on closed reference trades"
+        },
+        "metric_basis": "closed reference trades only"
+      },
+      "candidate": {
+        "run_id": "58e63c88c0941a97c2994600f9852bd73b30331220e48196d7fd7f53c4f8c0a7",
+        "mode": "VALIDATION",
+        "completed": true,
+        "cursor": 960,
+        "trades": 10,
+        "net_money": -356.4499999999798,
+        "counts": {
+          "BLOCK": 267,
+          "CLOSE": 140,
+          "OPEN": 10,
+          "TRANSITION": 54
+        },
+        "policy_hash": "9d8edd334806f2698ce12717f320e67e9f0df263bab3f202dc7d15b435976f1c",
+        "evidence": "INSUFFICIENT_EVIDENCE",
+        "candidate_status": "OFFLINE_ONLY",
+        "market": {
+          "EURUSD": "M1_OHLC_STOP_FIRST",
+          "GBPUSD": "M1_OHLC_STOP_FIRST",
+          "USDJPY": "M1_OHLC_STOP_FIRST",
+          "XAUUSD": "M1_OHLC_STOP_FIRST"
+        },
+        "expectancy_r": -0.832991689010434,
+        "average_pnl_per_trade": -35.64499999999798,
+        "initial_risk_exposure": {
+          "total": 427.6799999999938,
+          "average": 42.76799999999938,
+          "maximum_individual": 44.51999999999542,
+          "basis": "initial risk of closed reference trades; not concurrent portfolio exposure"
+        },
+        "transaction_costs": {
+          "total": 50.86000000000001,
+          "average": 5.086,
+          "basis": "estimated commission plus incurred spread/slippage on closed reference trades"
+        },
+        "metric_basis": "closed reference trades only"
+      }
+    },
+    "evidence": "INSUFFICIENT_EVIDENCE",
+    "promotion_authorized": false
+  },
+  "temporal": {
+    "decision_cadence_ms": 60000,
+    "discount_period_ms": 60000,
+    "q_discount": 0.95,
+    "reward": {
+      "adverse_increment": 0.1,
+      "drawdown_increment": 0.1,
+      "exposure_per_minute": 0.001,
+      "invalid_action": 0.1
+    }
+  },
+  "evidence": "INSUFFICIENT_EVIDENCE",
+  "metrics_provenance": "Legacy metrics reconstructed from retained reference CLOSE/OPEN/TRANSITION ledger; original negative evidence file unchanged",
+  "train_window_utc": [
+    "2026-11-24T07:00:00Z",
+    "2026-11-24T11:00:00Z"
+  ],
+  "validation_window_utc": [
+    "2026-11-25T07:00:00Z",
+    "2026-11-25T11:00:00Z"
+  ],
+  "source_training_hashes": {
+    "EURUSD": "95a23d7165e77939a200989309f59eadb26bfb425b76f40bc87e54c4a7c28a37",
+    "GBPUSD": "ec769272393e4978dc20d184ff87e3a6bc3aa1901be5a653423f7b0ee7aa450e",
+    "USDJPY": "a3d0b985c0944815a452e13aff49bd29132b4d45c59bca624800525f4327a487",
+    "XAUUSD": "1d0401f855233f3e06fd990bae03259eb02270f2a34e883cfa20edd716850a36"
+  }
+}

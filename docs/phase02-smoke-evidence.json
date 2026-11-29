@@ -1,0 +1,111 @@
+{
+  "training": {
+    "run_id": "72bcb3925f57487a16536d2c23cf6cffa26599057c4db883e40213832302d770",
+    "mode": "TRAIN",
+    "completed": true,
+    "cursor": 960,
+    "trades": 19,
+    "net_money": -146.3062000000012,
+    "counts": {
+      "BLOCK": 274,
+      "CLOSE": 263,
+      "OPEN": 19,
+      "TRANSITION": 116
+    },
+    "policy_hash": "7d481515e620b4dba1f9e76f02b399c71ea87fbf841644a55602a3cfb9c3710d",
+    "evidence": "INSUFFICIENT_EVIDENCE",
+    "candidate_status": "OFFLINE_ONLY",
+    "market": {
+      "EURUSD": "M1_OHLC_STOP_FIRST",
+      "GBPUSD": "M1_OHLC_STOP_FIRST",
+      "USDJPY": "M1_OHLC_STOP_FIRST",
+      "XAUUSD": "M1_OHLC_STOP_FIRST"
+    }
+  },
+  "validation": {
+    "comparison": {
+      "baseline": {
+        "run_id": "7920690c612635cfc3c1af6a7cc04757d9689795a1d0fdde8bb01c78ee2a7c8b",
+        "mode": "VALIDATION",
+        "completed": true,
+        "cursor": 960,
+        "trades": 11,
+        "net_money": -364.8499999999656,
+        "counts": {
+          "BLOCK": 264,
+          "CLOSE": 154,
+          "OPEN": 11,
+          "TRANSITION": 56
+        },
+        "policy_hash": "135cb0326c5cb9556dbd868864080571bb06eca1a59af6cfd98448fd252e741e",
+        "evidence": "INSUFFICIENT_EVIDENCE",
+        "candidate_status": "OFFLINE_ONLY",
+        "market": {
+          "EURUSD": "M1_OHLC_STOP_FIRST",
+          "GBPUSD": "M1_OHLC_STOP_FIRST",
+          "USDJPY": "M1_OHLC_STOP_FIRST",
+          "XAUUSD": "M1_OHLC_STOP_FIRST"
+        }
+      },
+      "candidate": {
+        "run_id": "02202f721c0e3b5a15b590d6c709c1f0d5d9a07fb21155c94a63f2c901ef71c5",
+        "mode": "VALIDATION",
+        "completed": true,
+        "cursor": 960,
+        "trades": 10,
+        "net_money": -356.4499999999798,
+        "counts": {
+          "BLOCK": 267,
+          "CLOSE": 140,
+          "OPEN": 10,
+          "TRANSITION": 54
+        },
+        "policy_hash": "7d481515e620b4dba1f9e76f02b399c71ea87fbf841644a55602a3cfb9c3710d",
+        "evidence": "INSUFFICIENT_EVIDENCE",
+        "candidate_status": "OFFLINE_ONLY",
+        "market": {
+          "EURUSD": "M1_OHLC_STOP_FIRST",
+          "GBPUSD": "M1_OHLC_STOP_FIRST",
+          "USDJPY": "M1_OHLC_STOP_FIRST",
+          "XAUUSD": "M1_OHLC_STOP_FIRST"
+        }
+      }
+    },
+    "evidence": "INSUFFICIENT_EVIDENCE",
+    "promotion_authorized": false
+  },
+  "changed_learners": {
+    "bandit": true,
+    "exit": true,
+    "styles": true,
+    "filters": true,
+    "tuner": true
+  },
+  "retry": "identical",
+  "replay_version": 2,
+  "runtime": {
+    "numpy": "2.5.5",
+    "pydantic": "2.14.4",
+    "python": "3.15.2"
+  },
+  "market": {
+    "bars": {
+      "EURUSD": "95a23d7165e77939a200989309f59eadb26bfb425b76f40bc87e54c4a7c28a37",
+      "GBPUSD": "ec769272393e4978dc20d184ff87e3a6bc3aa1901be5a653423f7b0ee7aa450e",
+      "USDJPY": "a3d0b985c0944815a452e13aff49bd29132b4d45c59bca624800525f4327a487",
+      "XAUUSD": "1d0401f855233f3e06fd990bae03259eb02270f2a34e883cfa20edd716850a36"
+    },
+    "data_end_ms": 1795518000000,
+    "data_start_ms": 1795503600000,
+    "event_count": 960,
+    "events_hash": "61b380fd0dd70562a89a5ea2f7dfd22aecf64d070f44227faf0edcfaa9c251ab",
+    "modes": {
+      "EURUSD": "M1_OHLC_STOP_FIRST",
+      "GBPUSD": "M1_OHLC_STOP_FIRST",
+      "USDJPY": "M1_OHLC_STOP_FIRST",
+      "XAUUSD": "M1_OHLC_STOP_FIRST"
+    },
+    "ohlc_assumptions": "constant recorded spread, adverse gap fills, stop before target",
+    "timestamps": "UTC"
+  }
+}
