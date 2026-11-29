@@ -46,7 +46,10 @@ def test_training_is_grouped_and_research_only():
     rows=[]
     for i in range(120):
         for j,s in enumerate(Style):
-            rows.append(Outcome(str(i),f"{i}-{j}",s,i*100,i*100+1,i*100+2,float(j),float(j),(float(i),float(j)) ))
+            rows.append(Outcome(opportunity=str(i), action_id=f"{i}-{j}", style=s,
+                                decision_time=i*100, open_time=i*100+1, close_time=i*100+2,
+                                net_money=float(j), net_r=float(j), reason="TEST",
+                                features=(float(i),float(j))))
     model,result=fit_candidate(rows+rows,cutoff=11000)
     assert model is not None
     assert result["unique_opportunities"]==110 and result["train_rows"]==220
@@ -54,5 +57,7 @@ def test_training_is_grouped_and_research_only():
     with pytest.raises(ValueError):
         fit_candidate(rows+[replace(rows[0],net_r=10)],cutoff=11000)
 def test_one_style_not_enough():
-    rows=[Outcome(str(i),str(i),Style.NORMAL,i*100,i*100+1,i*100+2,1.,1.,(1.,)) for i in range(120)]
+    rows=[Outcome(opportunity=str(i), action_id=str(i), style=Style.NORMAL,
+                  decision_time=i*100, open_time=i*100+1, close_time=i*100+2,
+                  net_money=1., net_r=1., reason="TEST", features=(1.,)) for i in range(120)]
     assert fit_candidate(rows,cutoff=11000)[0] is None
