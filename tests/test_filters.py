@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from backend.core.config import EnvSettings, load_trading_config
 from backend.core.models import AccountState, Bar, BridgeSyncRequest, CalendarEvent, DLPrediction, MarketRegime, Side, TickSnapshot, utc_now_ms
@@ -110,9 +111,23 @@ def _orch(tmp_path: Path):
     return TradingOrchestrator(cfg, env, db, llm_router=LLMRouter(resolved=[])), db
 
 
-def test_calendar_from_mt5_blocks_entries_around_news_and_offset_is_kept(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("clock", "expected_usd", "expected_other", "flatten"),
+    [
+        (datetime(2026, 1, 5, 12, tzinfo=timezone.utc), "NEWS_BLACKOUT", "CLEAR", False),
+        (datetime(2026, 1, 5, 22, tzinfo=timezone.utc), "ROLLOVER_BLACKOUT", "ROLLOVER_BLACKOUT", False),
+        (datetime(2026, 1, 9, 21, tzinfo=timezone.utc), "FRIDAY_CLOSE_FLATTEN", "FRIDAY_CLOSE_FLATTEN", True),
+    ],
+)
+def test_calendar_from_mt5_blocks_entries_around_news_and_offset_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: datetime,
+    expected_usd: str, expected_other: str, flatten: bool,
+):
+    # Freeze bridge ingestion and calendar view to the same UTC clock as shield evaluation.
+    # Rollover and Friday protection intentionally precede news; test overlapping gates too.
+    now = int(clock.timestamp())
+    monkeypatch.setattr("backend.engine.orchestrator.utc_now_ms", lambda: now * 1000)
     orch, db = _orch(tmp_path)
-    now = int(utc_now_ms() // 1000)
 
     async def run():
         await db.connect()
@@ -124,8 +139,8 @@ def test_calendar_from_mt5_blocks_entries_around_news_and_offset_is_kept(tmp_pat
                 calendar=[CalendarEvent(title="Non-Farm Payrolls", currency="USD", time_utc=now + 300)],
             )
             await orch.handle_bridge_sync(req)
-            v1 = orch.shields.evaluate("XAUUSD", 10.0, datetime.now(timezone.utc))
-            v2 = orch.shields.evaluate("EURJPY", 10.0, datetime.now(timezone.utc))
+            v1 = orch.shields.evaluate("XAUUSD", 10.0, clock)
+            v2 = orch.shields.evaluate("EURJPY", 10.0, clock)
             view = orch.filters_view()
             offset_saved = await db.get_kv("server_offset_sec")
             return v1, v2, view, offset_saved
@@ -133,8 +148,12 @@ def test_calendar_from_mt5_blocks_entries_around_news_and_offset_is_kept(tmp_pat
             await db.close()
 
     v1, v2, view, offset_saved = asyncio.run(run())
-    assert v1.reason_code == "NEWS_BLACKOUT" and "Non-Farm" in v1.detail
-    assert v2.reason_code != "NEWS_BLACKOUT"
+    assert v1.reason_code == expected_usd and not v1.allowed
+    assert v2.reason_code == expected_other
+    assert v2.allowed == (expected_other == "CLEAR")
+    assert v1.should_flatten == v2.should_flatten == flatten
+    if expected_usd == "NEWS_BLACKOUT":
+        assert "Non-Farm" in v1.detail
     assert offset_saved == 7200 and view["server_offset_sec"] == 7200
     assert view["news"]["from_mt5"] and view["news"]["upcoming"][0]["title"] == "USD Non-Farm Payrolls"
 
