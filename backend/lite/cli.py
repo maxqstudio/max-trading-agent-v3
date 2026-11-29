@@ -19,7 +19,10 @@ def run(args):
     cfg=TradingConfig.model_validate(load(args.config)) if args.config else TradingConfig()
     assumptions=Assumptions.model_validate(load(args.assumptions))
     bars=read_bars(source,specs,args.start_utc,args.end_utc,server_utc_offset_seconds=args.server_utc_offset_seconds)
-    ticks={s:[TickSnapshot.model_validate(v) for v in vs] for s,vs in load(args.ticks).items()} if args.ticks else None
+    raw_ticks=load(args.ticks) if args.ticks else {}
+    if any("timestamp_ms" not in v for vs in raw_ticks.values() for v in vs):
+        raise ValueError("explicit historical tick timestamp required")
+    ticks={s:[TickSnapshot.model_validate(v) for v in vs] for s,vs in raw_ticks.items()}
     engine=PortfolioReplay(Market(bars,specs,ticks),cfg,assumptions)
     report=engine.run()
     Ledger(target).commit(engine,report)

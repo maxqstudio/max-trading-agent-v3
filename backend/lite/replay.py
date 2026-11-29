@@ -55,6 +55,7 @@ class Book:
     max_dd: float = 0.
     max_margin: float = 0.
     max_positions: int = 0
+    liquidation_due: set = field(default_factory=set)
 
 class PortfolioReplay:
     def __init__(self,market,cfg,assumptions):
@@ -112,6 +113,7 @@ class PortfolioReplay:
                          (self.a.kill_at_ms is not None and now>=self.a.kill_at_ms))
             if b.killed or b.daily_locked:
                 b.pending.clear()
+                b.liquidation_due.update(b.positions)
 
     def _new_day(self,now):
         for b in self.books.values():
@@ -121,6 +123,7 @@ class PortfolioReplay:
 
     def _close(self,style,b,symbol,now,quote,reason):
         p=b.positions.pop(symbol)
+        b.liquidation_due.discard(symbol)
         net,exit_price=self._pnl(p,quote)
         b.balance+=net
         c=p.candidate; sp=self.market.specs[symbol]
@@ -143,7 +146,7 @@ class PortfolioReplay:
         p=b.positions.get(o.symbol)
         if p is None: return
         quote=self._mark_price(p,o)
-        if b.killed or b.daily_locked:
+        if b.killed or b.daily_locked or o.symbol in b.liquidation_due:
             self._close(style,b,o.symbol,o.time_ms,quote,"KILL" if b.killed else "DAILY_DD")
             return
         buy=p.plan.side==Side.BUY
@@ -190,7 +193,7 @@ class PortfolioReplay:
         for symbol in sorted(observations):
             o=observations[symbol]
             for style,b in self.books.items():
-                if symbol in b.positions and (b.killed or b.daily_locked):
+                if symbol in b.positions and (b.killed or b.daily_locked or symbol in b.liquidation_due):
                     self._close(style,b,symbol,now,self._mark_price(b.positions[symbol],o),
                                 "KILL" if b.killed else "DAILY_DD")
 
@@ -207,7 +210,7 @@ class PortfolioReplay:
         return fresh
 
     def _admit(self,b,p,now,*,fill=False):
-        if b.killed or b.daily_locked: return "LOCKED"
+        if b.killed or b.daily_locked or b.liquidation_due: return "LOCKED"
         if any(start<=now<end for start,end in self.a.blackout_ms): return "BLACKOUT"
         if p.symbol in b.positions or len(b.positions)+len(b.pending)>=self.a.max_positions:
             return "POSITION_CAP"
@@ -235,7 +238,7 @@ class PortfolioReplay:
         if not bars or end==self.scanned.get(symbol): return
         self.scanned[symbol]=end
         for style,b in self.books.items():
-            if symbol in b.positions or symbol in b.pending or b.killed or b.daily_locked: continue
+            if symbol in b.positions or symbol in b.pending or b.killed or b.daily_locked or b.liquidation_due: continue
             cs=self.orchestrator.candidates(bars,self.market.specs[symbol],b.equity,now//1000,(o.bid,o.ask))
             choices=sorted((c for c in cs if c.plan.style==style),
                            key=lambda c:(-c.signal.confidence,c.plan.strategy,c.plan.side.value,c.action_id))
