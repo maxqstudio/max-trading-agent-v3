@@ -1,4 +1,4 @@
-"""CLI wrapper for offline DL (1D-CNN) + ML (Calibrated Meta-Labeler) pre-training & Scientist OOS Audit."""
+"""CLI wrapper for Shared ML training and offline portfolio audit."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.engine.orchestrator import TradingOrchestrator
-from backend.llm.router import LLMRouter
 from backend.core.config import EnvSettings, load_trading_config
 from backend.evolution.backtester import CausalBacktester
 from backend.evolution.pretrain import (
@@ -87,12 +86,8 @@ def _train(args: argparse.Namespace) -> str:
         db = Database(args.db)
         await db.connect()
         try:
-            orchestrator = TradingOrchestrator(config, EnvSettings(_env_file=None), db, LLMRouter(resolved=[]))
+            orchestrator = TradingOrchestrator(config, EnvSettings(_env_file=None), db)
             orchestrator.server_offset_sec = int(await db.get_kv("server_offset_sec") or 0)
-            snapshots = await db.list_snapshots()
-            active = next((snapshot for snapshot in snapshots if snapshot.status == "ACTIVE"), None)
-            if active is not None:
-                orchestrator.ml_labeler = orchestrator._read_version_models(active.version_id)
             return await orchestrator.run_evolution_cycle(
                 window_bars=window_bars, research=True, dry_run=True, persist_audit=False,
             )
@@ -112,7 +107,7 @@ def _train(args: argparse.Namespace) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Offline Calibrated ML Meta-Labeler pre-training & Scientist OOS Audit."
+        description="Shared expected-return ML and portfolio research audit."
     )
     parser.add_argument("--db", default="data/max_agent.db", help="Path to SQLite database (default: data/max_agent.db)")
     parser.add_argument("--snapshots-dir", default="data/snapshots", help="Directory to read Champion baselines")

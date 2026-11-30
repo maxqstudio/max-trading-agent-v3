@@ -373,19 +373,8 @@ def register_report_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
                 }
             )
 
-        # Compare against latest Training Ground OOS benchmark if available
-        oos_ref = None
-        if orch.last_research_audit and isinstance(orch.last_research_audit.get("oos_backtest"), dict):
-            ob = orch.last_research_audit["oos_backtest"]
-            oos_ref = {
-                "generated_utc": orch.last_research_audit.get("generated_utc", ""),
-                "total_trades": ob.get("total_trades", 0),
-                "win_rate": ob.get("win_rate", 0.0),
-                "profit_factor": ob.get("profit_factor", 0.0),
-                "expectancy_r": ob.get("expectancy_r", 0.0),
-                "max_drawdown_pct": ob.get("max_drawdown_pct", 0.0),
-            }
-
+        # Legacy win-probability calibration and OOS classifier benchmark are retired.
+        # Historical trade records are retained unchanged.
         report: dict[str, Any] = {
             "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "book": book_key,
@@ -398,8 +387,8 @@ def register_report_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
             "by_strategy": _breakdown(trades, lambda t: t.strategy_id, start_eq),
             "by_regime": _breakdown(trades, lambda t: t.regime.value, start_eq),
             "by_exit": _breakdown(trades, lambda t: t.exit_reason, start_eq),
-            "ml_buckets": _ml_live_buckets(trades),
-            "oos_benchmark": oos_ref,
+            "ml_buckets": [],
+            "oos_benchmark": None,
         }
         report["markdown_report"] = _build_markdown(report)
         return report

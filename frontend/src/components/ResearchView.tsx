@@ -26,24 +26,6 @@ interface CoverageRow {
   pct_of_window: number;
 }
 
-interface CalibrationRow {
-  lower: number;
-  upper: number;
-  predicted: number;
-  actual: number;
-  gap: number;
-  count: number;
-}
-
-interface GroupMetricRow {
-  group: string;
-  total_trades: number;
-  win_rate: number | null;
-  profit_factor: number | null;
-  expectancy_r: number | null;
-  max_drawdown_pct: number | null;
-}
-
 interface SharedReturnMetrics {
   pairs: number;
   by_style: Record<string, { samples: number; mae_r: number; rmse_r: number; baseline_rmse_r: number; mean_predicted_r: number; mean_realized_r: number }>;
@@ -86,35 +68,6 @@ interface AuditPayload {
     censored: number;
     status: string;
   } | null;
-  ml: {
-    train_setups: number;
-    oos_setups: number;
-    train_brier: number | null;
-    candidate_brier: number | null;
-    champion_brier: number | null;
-    candidate_acc: number | null;
-    adopted: boolean;
-    status: string;
-    reason: string;
-    save_action: string;
-    saved: boolean;
-    calibration_curve: CalibrationRow[];
-    ece: number | null;
-    feature_importances: { name: string; importance: number }[];
-  };
-  oos_backtest: {
-    total_trades: number;
-    win_rate: number;
-    profit_factor: number;
-    sharpe_ratio: number;
-    expectancy_r: number;
-    max_drawdown_pct: number;
-    net_return_pct: number;
-    mc_p95_dd_pct: number;
-    mc_ruin_prob: number;
-    by_symbol: GroupMetricRow[];
-    by_strategy: GroupMetricRow[];
-  };
   warnings: string[];
   markdown_report?: string;
 }
@@ -140,19 +93,14 @@ interface ResearchStatus {
     challenger_status?: string;
   } | null;
   window_bars_default: number;
-  recency_half_life_days: number;
-  ml_min_oos_gain: number;
   server_offset_sec: number;
   coverage: CoverageRow[];
-  ml_champion: { trained: boolean; samples: number; brier_score: number; oos_accuracy: number };
+  shared_champion: { trained: boolean; train_pairs: number; version: string; registry_error: string | null };
   last_audit: AuditPayload | null;
 }
 
 const fmt = (v: number | null | undefined, d = 4) =>
   v == null || !Number.isFinite(v) ? '—' : v.toFixed(d);
-
-const fmtPct = (v: number | null | undefined, d = 1) =>
-  v == null || !Number.isFinite(v) ? '—' : `${(v * 100).toFixed(d)}%`;
 
 export const ResearchView: React.FC<Props> = ({ onToast }) => {
   const [status, setStatus] = useState<ResearchStatus | null>(null);
@@ -259,7 +207,7 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
               <h2 className="text-sm font-bold">Training Ground — Backtest Pre-Training &amp; Scientist OOS Audit</h2>
             </div>
             <p className="text-xs text-[#8A9BB5]">
-              Replay closed M1 bars and train with weighted Backtest, Paper, Shadow, and MT5 experiences.
+              Replay closed M1 bars and train paired Normal / Fixed Hit & Run expected returns.
               Candidates that pass OOS and Monte Carlo advance to Shadow Arena for live validation before approval.
             </p>
           </div>
@@ -328,9 +276,9 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
             <div className="flex items-center gap-3 mono text-[#8A9BB5]">
               <span>
                 Active ML:{' '}
-                <b className={status?.ml_champion?.trained ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
-                  {status?.ml_champion?.trained
-                    ? `TRAINED (n=${status.ml_champion.samples}, Brier ${fmt(status.ml_champion.brier_score)})`
+                <b className={status?.shared_champion?.trained ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
+                  {status?.shared_champion?.trained
+                    ? `PREVIEW (n=${status.shared_champion.train_pairs} pairs)`
                     : 'UNTRAINED'}
                 </b>
               </span>
@@ -404,8 +352,7 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
           <FlaskConical className="w-8 h-8 text-[#06B6D4] mx-auto opacity-80" />
           <div className="text-sm font-bold">No Training Ground Audit Yet</div>
           <p className="text-xs text-[#8A9BB5] max-w-lg mx-auto">
-            Click <b>Run Training &amp; OOS Audit</b> above to train the Calibrated ML Meta-Labeler on your local
-            broker M1 history and inspect calibration, feature importances, OOS backtest metrics, and overfitting warnings.
+            Click <b>Run Training &amp; OOS Audit</b> above to train Shared ML on local M1 history and inspect chronological holdouts and portfolio replay.
           </p>
         </div>
       ) : (
@@ -478,7 +425,7 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
                 <div className="cockpit-sub rounded p-2">Infeasible <b>{audit.paired_dataset.infeasible.toLocaleString()}</b></div>
                 <div className="cockpit-sub rounded p-2">Censored <b>{audit.paired_dataset.censored.toLocaleString()}</b></div>
               </div>
-              <p className="text-[#8A9BB5]">Research only · {audit.paired_dataset.persisted ? 'Saved dataset' : 'Dry run'} · not used by current classifier or MT5.</p>
+              <p className="text-[#8A9BB5]">Research only · {audit.paired_dataset.persisted ? 'Saved dataset' : 'Dry run'} · Shared ML research input; no MT5 execution.</p>
               <p className="mono text-[10px] text-[#8A9BB5] break-all">{audit.paired_dataset.dataset_id}</p>
             </div>
           )}
@@ -527,244 +474,6 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
             </div>
           )}
 
-          {/* ML diagnostics */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-            {/* Calibrated ML Meta-Labeler */}
-            <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider">Calibrated ML Meta-Labeler</h3>
-                  <div className="text-[11px] text-[#8A9BB5]">
-                    Setups: <b className="text-white">{audit.ml.train_setups}</b> train / <b className="text-white">{audit.ml.oos_setups}</b> OOS · {audit.ml.save_action}
-                  </div>
-                </div>
-                <span
-                  className={`mono text-xs font-bold px-2 py-0.5 rounded border ${
-                    audit.ml.adopted
-                      ? 'bg-[#10B981]/15 text-[#10B981] border-[#10B981]/40'
-                      : 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/40'
-                  }`}
-                >
-                  {audit.ml.status}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div className="p-2 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">OOS Brier (New)</div>
-                  <div className="mono font-bold text-sm mt-0.5">{fmt(audit.ml.candidate_brier)}</div>
-                </div>
-                <div className="p-2 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">OOS Brier (Champ)</div>
-                  <div className="mono font-bold text-sm mt-0.5 text-[#8A9BB5]">{fmt(audit.ml.champion_brier)}</div>
-                </div>
-                <div className="p-2 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">OOS Accuracy</div>
-                  <div className="mono font-bold text-sm mt-0.5 text-[#06B6D4]">{fmtPct(audit.ml.candidate_acc)}</div>
-                </div>
-                <div className="p-2 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">Calibration ECE</div>
-                  <div className={`mono font-bold text-sm mt-0.5 ${(audit.ml.ece ?? 1) <= 0.08 ? 'text-[#10B981]' : 'text-[#F59E0B]'}`}>
-                    {fmt(audit.ml.ece)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Calibration Curve */}
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">OOS Calibration Curve</div>
-                  <table className="w-full text-xs text-left border-collapse mono">
-                    <thead>
-                      <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                        <th className="py-1">Pred P(win)</th>
-                        <th className="py-1 text-right">Actual WR</th>
-                        <th className="py-1 text-right">Gap</th>
-                        <th className="py-1 text-right">n</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1F2D45]/70">
-                      {audit.ml.calibration_curve.length === 0 ? (
-                        <tr><td colSpan={4} className="py-3 text-center text-[#8A9BB5] font-sans">No OOS bins</td></tr>
-                      ) : (
-                        audit.ml.calibration_curve.map((c, idx) => (
-                          <tr key={idx}>
-                            <td className="py-1">{(c.predicted * 100).toFixed(1)}%</td>
-                            <td className="py-1 text-right">{(c.actual * 100).toFixed(1)}%</td>
-                            <td className={`py-1 text-right ${Math.abs(c.gap) <= 0.06 ? 'text-[#10B981]' : 'text-[#F59E0B]'}`}>
-                              {c.gap >= 0 ? '+' : ''}{(c.gap * 100).toFixed(1)}%
-                            </td>
-                            <td className="py-1 text-right text-[#8A9BB5]">{c.count}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Top 8 Permutation Feature Importances */}
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">Top OOS Feature Importances</div>
-                  <div className="space-y-1.5">
-                    {audit.ml.feature_importances.length === 0 ? (
-                      <div className="py-3 text-xs text-[#8A9BB5]">No OOS permutation estimate</div>
-                    ) : (
-                      audit.ml.feature_importances.slice(0, 8).map((fi) => {
-                        const maxImp = Math.max(...audit.ml.feature_importances.map((x) => x.importance), 0.01);
-                        const pct = Math.min(100, (fi.importance / maxImp) * 100);
-                        return (
-                          <div key={fi.name} className="space-y-0.5 text-xs">
-                            <div className="flex justify-between mono">
-                              <span className="text-[#CBD5E1] truncate pr-2">{fi.name}</span>
-                              <span className="text-[#06B6D4] font-bold">{(fi.importance * 100).toFixed(1)}%</span>
-                            </div>
-                            <div className="h-1.5 rounded-full bg-[#070B12] overflow-hidden">
-                              <div className="h-full bg-[#06B6D4]" style={{ width: `${pct}%` }} />
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-2 rounded cockpit-sub text-[11px] text-[#8A9BB5] mono">
-                Gate: {audit.ml.reason}
-              </div>
-            </div>
-          </div>
-
-          {/* Unseen OOS Backtest Audit */}
-          <div className="cockpit-card rounded-lg p-3.5 space-y-3">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider">Unseen OOS Backtest Audit (Causal M1 + Commission + 1,000× Monte Carlo)</h3>
-              <span className={`mono text-xs font-bold px-2 py-0.5 rounded ${
-                audit.oos_backtest.profit_factor >= 1.15
-                  ? 'bg-[#10B981]/15 text-[#10B981]'
-                  : audit.oos_backtest.profit_factor >= 1.0
-                    ? 'bg-[#F59E0B]/15 text-[#F59E0B]'
-                    : 'bg-[#EF4444]/15 text-[#EF4444]'
-              }`}>
-                PF {audit.oos_backtest.profit_factor.toFixed(2)} · Exp {audit.oos_backtest.expectancy_r >= 0 ? '+' : ''}{audit.oos_backtest.expectancy_r.toFixed(3)}R
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">OOS Trades</div>
-                <div className="mono font-bold text-sm mt-0.5">{audit.oos_backtest.total_trades}</div>
-              </div>
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">Win Rate</div>
-                <div className="mono font-bold text-sm mt-0.5">{fmtPct(audit.oos_backtest.win_rate)}</div>
-              </div>
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">Profit Factor</div>
-                <div className={`mono font-bold text-sm mt-0.5 ${audit.oos_backtest.profit_factor >= 1.0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                  {audit.oos_backtest.profit_factor.toFixed(2)}
-                </div>
-              </div>
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">Sharpe</div>
-                <div className={`mono font-bold text-sm mt-0.5 ${audit.oos_backtest.sharpe_ratio >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                  {audit.oos_backtest.sharpe_ratio.toFixed(2)}
-                </div>
-              </div>
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">Expectancy</div>
-                <div className={`mono font-bold text-sm mt-0.5 ${audit.oos_backtest.expectancy_r >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                  {audit.oos_backtest.expectancy_r >= 0 ? '+' : ''}{audit.oos_backtest.expectancy_r.toFixed(3)}R
-                </div>
-              </div>
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">Max DD</div>
-                <div className="mono font-bold text-sm mt-0.5 text-[#F59E0B]">{audit.oos_backtest.max_drawdown_pct.toFixed(2)}%</div>
-              </div>
-              <div className="p-2.5 rounded cockpit-sub">
-                <div className="text-[#8A9BB5]">MC P95 DD</div>
-                <div className="mono font-bold text-sm mt-0.5 text-[#EF4444]">{audit.oos_backtest.mc_p95_dd_pct.toFixed(2)}%</div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {/* Per Symbol */}
-              <div className="p-2.5 rounded cockpit-sub space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">OOS Breakdown by Symbol</div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse mono">
-                    <thead>
-                      <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                        <th className="py-1">Symbol</th>
-                        <th className="py-1 text-right">Trades</th>
-                        <th className="py-1 text-right">Win %</th>
-                        <th className="py-1 text-right">PF</th>
-                        <th className="py-1 text-right">Exp (R)</th>
-                        <th className="py-1 text-right">Max DD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1F2D45]/70">
-                      {audit.oos_backtest.by_symbol.map((row) => (
-                        <tr key={row.group}>
-                          <td className="py-1.5 font-bold text-white">{row.group}</td>
-                          <td className="py-1.5 text-right">{row.total_trades}</td>
-                          <td className="py-1.5 text-right">{fmtPct(row.win_rate)}</td>
-                          <td className={`py-1.5 text-right font-bold ${row.profit_factor == null ? 'text-[#8A9BB5]' : row.profit_factor >= 1.0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                            {fmt(row.profit_factor, 2)}
-                          </td>
-                          <td className={`py-1.5 text-right ${row.expectancy_r == null ? 'text-[#8A9BB5]' : row.expectancy_r >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                            {row.expectancy_r == null ? '—' : `${row.expectancy_r >= 0 ? '+' : ''}${row.expectancy_r.toFixed(3)}`}
-                          </td>
-                          <td className="py-1.5 text-right text-[#8A9BB5]">{row.max_drawdown_pct == null ? '—' : `${row.max_drawdown_pct.toFixed(2)}%`}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Per Strategy */}
-              <div className="p-2.5 rounded cockpit-sub space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">OOS Breakdown by Strategy</div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse mono">
-                    <thead>
-                      <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                        <th className="py-1">Strategy</th>
-                        <th className="py-1 text-right">Trades</th>
-                        <th className="py-1 text-right">Win %</th>
-                        <th className="py-1 text-right">PF</th>
-                        <th className="py-1 text-right">Exp (R)</th>
-                        <th className="py-1 text-right">Max DD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1F2D45]/70">
-                      {audit.oos_backtest.by_strategy.length === 0 ? (
-                        <tr><td colSpan={6} className="py-3 text-center text-[#8A9BB5] font-sans">No OOS trades triggered</td></tr>
-                      ) : (
-                        audit.oos_backtest.by_strategy.map((row) => (
-                          <tr key={row.group}>
-                            <td className="py-1.5 font-sans font-semibold text-white">{human(row.group)}</td>
-                            <td className="py-1.5 text-right">{row.total_trades}</td>
-                            <td className="py-1.5 text-right">{fmtPct(row.win_rate)}</td>
-                            <td className={`py-1.5 text-right font-bold ${row.profit_factor == null ? 'text-[#8A9BB5]' : row.profit_factor >= 1.0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                              {fmt(row.profit_factor, 2)}
-                            </td>
-                            <td className={`py-1.5 text-right ${row.expectancy_r == null ? 'text-[#8A9BB5]' : row.expectancy_r >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                              {row.expectancy_r == null ? '—' : `${row.expectancy_r >= 0 ? '+' : ''}${row.expectancy_r.toFixed(3)}`}
-                            </td>
-                            <td className="py-1.5 text-right text-[#8A9BB5]">{row.max_drawdown_pct == null ? '—' : `${row.max_drawdown_pct.toFixed(2)}%`}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Collapsible Raw Markdown Report */}
           {showMarkdown && audit.markdown_report && (
             <div className="cockpit-card rounded-lg p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#8A9BB5]">

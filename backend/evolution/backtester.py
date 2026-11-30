@@ -53,6 +53,11 @@ class CausalBacktester:
         self.initial_equity = initial_equity
         self.server_offset_sec = 0  # broker server time minus UTC, for the session features
 
+    @staticmethod
+    def train_cutoff(bars_by_symbol, train_ratio=.65):
+        return min(bars[int(len(bars) * train_ratio) - 1].timestamp + 60
+                   for bars in bars_by_symbol.values() if len(bars) >= 120)
+
     def _scan_setup(self, symbol, bars, i, config, spec, suite, m15_bias, h1_bias, ichi_m15, prev_days):
         max_sp_atr = config.risk.max_spread_atr_ratio
         # Indicators only look back a few hundred bars (the live engine keeps 600), so a

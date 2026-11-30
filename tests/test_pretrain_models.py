@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 import sys
 from datetime import datetime, timezone
@@ -183,7 +185,7 @@ def _write_test_config(path: Path) -> None:
 
 
 def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(pretrain_models.CausalBacktester, "run", _fake_backtest_run)
+    monkeypatch.setattr(pretrain_models.CausalBacktester, "run", lambda *a, **kw: pytest.fail("Legacy replay called"))
     bars = _synthetic_bars()
     config_path = tmp_path / "training.yaml"
     _write_test_config(config_path)
@@ -204,12 +206,12 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     ) == 0
     dry_report = capsys.readouterr().out
     assert not dry_snapshots.exists()
-    assert "Scientist Overfitting & Calibration Audit Report" in dry_report
+    assert "Shared ML — Training & OOS Audit" in dry_report
     assert "Data Coverage" in dry_report
     assert "1D-CNN" not in dry_report
-    assert "Calibrated ML Meta-Labeler" in dry_report
-    assert "Unseen OOS Backtest Audit" in dry_report
-    assert "Diagnosis Risiko Overfitting" in dry_report
+    assert "Calibrated ML Meta-Labeler" not in dry_report
+    assert "Paired Normal / Fixed Hit & Run dataset" in dry_report
+    assert "Validation warnings" in dry_report
 
     live_db = tmp_path / "train.db"
     _seed_database(live_db, bars)
@@ -227,21 +229,7 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     train_report = capsys.readouterr().out
     assert not (live_snapshots / "dl_champion.npz").exists()
     assert not (live_snapshots / "ml_champion.pkl").exists()
-    for field in (
-        "Unseen OOS",
-        "Brier score",
-        "Calibration Curve",
-        "Permutation Feature Importances",
-        "total_trades",
-        "win_rate",
-        "profit_factor",
-        "sharpe_ratio",
-        "expectancy_r",
-        "max_drawdown_pct",
-        "mc_p95_dd_pct",
-        "per symbol",
-        "per strategy",
-    ):
+    for field in ("Shared expected-return model", "Complete pairs", "Pairs train / validation / final holdout", "No authority"):
         assert field in train_report
 
 
@@ -298,7 +286,7 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
     from backend.engine.orchestrator import TradingOrchestrator
     from backend.evolution.backtester import CausalBacktester
 
-    monkeypatch.setattr(CausalBacktester, "run", _fake_backtest_run)
+    monkeypatch.setattr(CausalBacktester, "run", lambda *a, **kw: pytest.fail("Legacy replay called"))
 
     cfg = TradingConfig()
     cfg.app.database_path = str(tmp_path / "research_api.db")
@@ -370,7 +358,8 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert payload["shared_return"]["status"] in {"INSUFFICIENT_EVIDENCE", "INSUFFICIENT_TIME_COVERAGE"}
         assert not list((tmp_path / "snaps").glob("ml_shared_research_*.pkl"))
         assert "dl" not in payload["audit"]
-        assert payload["audit"]["ml"]["saved"] is False
+        assert "ml" not in payload["audit"]
+        assert payload["audit"]["kind"] == "SHARED_RETURN_V3"
         assert not (tmp_path / "snaps" / "dl_champion.npz").exists()
         assert client.get("/api/research", headers=headers).json()["experiences"]["total"] == 0
 
@@ -395,8 +384,8 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         st_after = client.get("/api/research", headers=headers).json()
         assert st_after["last_audit"] is not None
         assert "dl_champion" not in st_after
-        assert st_after["ml_champion"]["trained"] is False
-        assert st_after["experiences"]["with_features"] == 96
+        assert st_after["shared_champion"]["trained"] is False
+        assert st_after["experiences"]["with_features"] == 0
         assert run_save.json()["challenger_status"] == "SHARED_RESEARCH_NOT_PASSED"
         assert run_save.json()["challenger"] is None
         assert run_save.json()["shared_return"]["activation_allowed"] is False
@@ -404,16 +393,8 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert orch.shared_preview_model is None
         assert orch.gate.active_challenger is None
 
-        def passing_backtest(*args, **kwargs):
-            metrics, trades, samples = _fake_backtest_run(*args, **kwargs)
-            if not kwargs.get("collect_meta_samples"):
-                metrics.total_trades = 40
-                metrics.profit_factor = 1.8
-                metrics.expectancy_r = 0.4
-            return metrics, trades, samples
-
-        monkeypatch.setattr(CausalBacktester, "run", passing_backtest)
-        # A passing legacy WFO must not bypass the shared-return research gate.
+        # Legacy replay remains forbidden even on a second training run.
+        # Repeated research with insufficient evidence still cannot stage a candidate.
         before_version = orch.gate.active_snapshot.version_id
         response = client.post("/api/research/run", headers=headers, json={"window_bars": 520})
         assert response.status_code == 200, response.text
@@ -469,7 +450,8 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert rb["summary"]["total_trades"] == 1
         assert rb["summary"]["wins"] == 1
         assert rb["summary"]["net_pnl"] == 20.0
-        assert rb["oos_benchmark"] is not None
+        assert rb["oos_benchmark"] is None
+        assert rb["ml_buckets"] == []
         assert any(r["group"] == "ema_vwap_pullback" and r["total_trades"] == 1 for r in rb["by_strategy"])
         assert any(r["group"] == "TRENDING_BULL" and r["total_trades"] == 1 for r in rb["by_regime"])
         assert "# Performance Report" in rb["markdown_report"]

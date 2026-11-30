@@ -44,9 +44,8 @@ from backend.engine.exit_policy import NetTake, ProfitLock, evaluate, net_take, 
 from backend.engine.exit_selector import ExitStyleSelector
 from backend.engine.filters import HTF_BUCKETS, ICHI_BUCKETS, SESSIONS, FilterLearner, decide
 from backend.engine.hitrun_stop import FixedHitRunPlan, plan_fixed_bracket
-from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff, SharedReturnModel, predict_style_action, read_shared_research, shared_config_hash, validate_style_dataset
-from backend.evolution.optimizer import PurgedWalkForwardOptimizer
-from backend.evolution.pretrain import build_training_audit
+from backend.evolution.meta_labeler import SharedReturnModel, predict_style_action, read_shared_research, shared_config_hash, validate_style_dataset
+from backend.evolution.backtester import CausalBacktester
 from backend.features.dataset import extract_meta_features
 from backend.features.htf import alignment, htf_bias, session_of
 from backend.features import ichimoku
@@ -186,13 +185,11 @@ class TradingOrchestrator:
         self.suite = StrategySuite.from_config(config)
 
         # Existing model components (further Lite pruning pending)
-        self.ml_labeler = CalibratedMetaLabeler()
         self.shared_preview_model: SharedReturnModel | None = None
         self.shared_preview_context: dict = {}
         self.shared_previews: dict[str, dict] = {}
         self.shared_registry_error: str | None = None
-        self.shadow_ml_labeler: CalibratedMetaLabeler | None = None
-        self.optimizer = PurgedWalkForwardOptimizer()
+        self.backtester = CausalBacktester()
         self.training_executor: ProcessPoolExecutor | None = None
         self._research_task: asyncio.Task | None = None
         self._research_job: dict[str, Any] | None = None
@@ -217,7 +214,6 @@ class TradingOrchestrator:
             k: PaperBook(equity=config.paper.start_equity) for k in PAPER_BOOKS
         }
         self._tracking_sig: tuple[int, ...] = ()
-        self.shadow_suite: StrategySuite | None = None
 
         # Async callbacks / subscribers (Telegram + WebSocket)
         self.ws_clients: set[Any] = set()
@@ -255,8 +251,12 @@ class TradingOrchestrator:
             self.gate.challenger_history = challs
             for c in challs:
                 if c.status in ("SHADOWING", "PENDING_APPROVAL"):
+                    if c.shared_research is None:
+                        c.status = "REJECTED"
+                        c.rejection_reason = "Legacy classifier retired in V3"
+                        await self.db.save_challenger(c)
+                        continue
                     self.gate.active_challenger = c
-                    self.shadow_suite = StrategySuite.from_config(TradingConfig.model_validate(c.config_snapshot))
                     break
 
         arena = await self.db.get_kv("shadow_arena")
@@ -300,16 +300,6 @@ class TradingOrchestrator:
         for ev in reversed(saved_decs):
             self.recent_decisions.appendleft(ev)
 
-        active_version = self.gate.active_snapshot.version_id
-        self.ml_labeler = self._read_version_models(active_version)
-        if (candidate := self.gate.active_challenger) is not None:
-            self.shadow_ml_labeler = self._read_version_models(candidate.version_id)
-            if candidate.status == "SHADOWING":
-                trades = await self.db.list_trades(
-                    is_shadow=True, version_id=candidate.version_id,
-                    limit=self.config.evolution.shadow_min_trades,
-                )
-                self.gate._shadow_trades_for_challenger = list(reversed(trades[:candidate.shadow_trades]))
         self.last_research_audit = await self.db.get_kv("last_research_audit")
         self.last_shared_evolution = await self.db.get_kv("last_shared_evolution")
         await self._restore_shared_preview()
@@ -625,11 +615,6 @@ class TradingOrchestrator:
 
         signals = self.suite.scan_all(sym, bar_list, assess.indicators, assess.regime, context=mkt)
 
-        # Also evaluate Challenger in parallel Live Shadow Arena!
-        await self._scan_shadow_challenger(
-            sym, bar_list, assess.indicators, assess.regime, dl_pred, spread_pts, spec, now_sec, htf, ichi_m15, prev_day,
-        )
-
         if not signals:
             # Compute live hunting readiness from indicator alignment so Cockpit always shows active hunt progress
             adx_score = min(45, int(assess.indicators.adx14 * 1.4))
@@ -644,7 +629,7 @@ class TradingOrchestrator:
         best_sig = max(signals, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
         b_weight = 0.25  # neutral legacy journal field, not a learned weight
 
-        # Pillar 2 (ML): Calibrated Meta-Labeler predicts P(win)
+        # Quant-only paper comparison. No classifier inference or ML entry gate.
         spread_price = spread_pts * spec.point
         feat_vec = extract_meta_features(
             best_sig, assess.indicators, spread_price, dl_pred, bar.timestamp, htf=htf, server_offset_sec=self.server_offset_sec,
@@ -662,30 +647,12 @@ class TradingOrchestrator:
             self.config, self.gate.active_snapshot.version_id, bar.timestamp - self.server_offset_sec,
             spec, environment="simulator" if self.config.app.trading_mode == TradingMode.SIMULATOR else
             ("mt5_demo" if self.account.is_demo else "mt5_real"))
-        learning_context["model_components"] = {"ml": self.gate.active_snapshot.version_id if self.ml_labeler.trained else "untrained"}
-        ml_prob = self.ml_labeler.predict_win_probability(feat_vec)
-        dl_align = dl_pred.prob_up if best_sig.side == Side.BUY else dl_pred.prob_down
+        learning_context["model_components"] = {}
+        learning_context["feature_schema"] = "v3-quant-comparison-only"
+        # Historical journal probability slot is neutral, not a prediction.
+        ml_prob, dl_align = .5, 0.
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-        sig_sl_dist = max(abs(best_sig.entry_price - best_sig.sl_price), spec.point)
-        sig_rr = abs(best_sig.tp_price - best_sig.entry_price) / sig_sl_dist
-        ml_cutoff = effective_ml_cutoff(self.config.ai.ml_min_probability, sig_rr)
-        self.readiness[sym] = min(98, int(ml_prob * 100))
-
-        if ml_prob < ml_cutoff:
-            self.active_thought = f"{sym} {best_sig.strategy_id} {best_sig.side.value} filtered by ML Meta-Labeler (P={ml_prob:.2f} < {ml_cutoff:.2f}, RR {sig_rr:.1f})"
-            await self._log_decision(
-                DecisionEvent(
-                    symbol=sym,
-                    category="BLOCK",
-                    tag="ML FILTER",
-                    strategy_id=best_sig.strategy_id,
-                    side=best_sig.side.value,
-                    message=f"Rejected: Calibrated P(win) {ml_prob:.2f} < {ml_cutoff:.2f} (RR {sig_rr:.1f})",
-                    latency_ms=lat_ms,
-                )
-            )
-            return
+        self.readiness[sym] = min(98, int(best_sig.confidence * 100))
 
         # Portfolio Risk Guard & Broker-Spec Position Sizing (uses real learned broker commission!)
         risk_dec = self.risk.evaluate_entry(
@@ -737,6 +704,15 @@ class TradingOrchestrator:
     def _set_shared_preview(self, sym: str, reason: str, **fields) -> None:
         self.shared_previews[sym] = {"action": "no_trade", "reason": reason, "scores": {},
                                     "timestamp_ms": utc_now_ms(), "execution_allowed": False, **fields}
+
+    def shared_model_status(self) -> dict:
+        model = self.shared_preview_model
+        return {"trained": model is not None and model.trained,
+                "train_pairs": model.train_pairs if model is not None else 0,
+                "dataset_id": model.dataset_id if model is not None else None,
+                "registry_error": self.shared_registry_error,
+                "version": self.gate.active_snapshot.version_id,
+                "execution_allowed": False}
 
     def shared_preview_view(self, sym: str) -> dict:
         context = self.shared_preview_context
@@ -790,7 +766,7 @@ class TradingOrchestrator:
             return reject("BROKER_COST_CHANGED")
         if costs["slippage_source"] != "default" and not math.isclose(costs["slippage_points"], slip, abs_tol=1e-9):
             return reject("BROKER_COST_CHANGED")
-        bt = self.optimizer.backtester
+        bt = self.backtester
         if bt.initial_equity != ctx["reference_equity"]:
             return reject("REFERENCE_EQUITY_CHANGED")
         i = len(bars) - 1
@@ -1431,122 +1407,6 @@ class TradingOrchestrator:
                     continue
 
 
-    async def _scan_shadow_challenger(
-        self,
-        sym: str,
-        bars: list[Bar],
-        snap: Any,
-        regime: MarketRegime,
-        dl_pred: DLPrediction,
-        spread_pts: float,
-        spec: SymbolSpec,
-        now_sec: int,
-        htf: tuple[int, int] = (0, 0),
-        ichi_m15: int = 0,
-        prev_day: tuple[float, float] | None = None,
-    ) -> None:
-        if sym in self.shadow_positions and sym in self.shadow_raw_positions:
-            return
-        cand = self.gate.active_challenger
-        if cand is None or cand.status != "SHADOWING" or self.shadow_suite is None:
-            return
-        shadow_cfg = TradingConfig.model_validate(cand.config_snapshot)
-        sigs = self.shadow_suite.scan_all(sym, bars, snap, regime, context={"prev_day": prev_day, "htf_m15": htf[0], "htf_h1": htf[1]})
-        if not sigs:
-            return
-        best = max(sigs, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
-        spread_px = spread_pts * spec.point
-        if (spread_px / max(snap.atr14, 1e-9)) > shadow_cfg.risk.max_spread_atr_ratio:
-            return
-
-        # Mirror Champion's Cost-to-Risk Gate using real broker commission
-        entry = best.entry_price + (spread_px if best.side == Side.BUY else 0.0)
-        risk_d = max(abs(entry - best.sl_price), snap.atr14 * 0.5, spec.point)
-        comm_px = self._commission_price(sym, spec)
-        max_cost_ratio = self.config.risk.max_cost_to_risk_ratio
-        if max_cost_ratio > 0 and (spread_px + comm_px) / risk_d > max_cost_ratio:
-            return
-
-        # Mirror Champion's RR-aware ML Meta-Labeler gate using Challenger's staged ML bundle when present
-        sh_ml = self.shadow_ml_labeler if (self.shadow_ml_labeler is not None and self.shadow_ml_labeler.trained) else self.ml_labeler
-        sh_dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
-        feat = extract_meta_features(
-            best, snap, spread_px, sh_dl_pred, bars[-1].timestamp, htf=htf, server_offset_sec=self.server_offset_sec,
-            structure=structure_context(bars, ichi_m15, prev_day),
-        )
-        ml_p = sh_ml.predict_win_probability(feat)
-        sig_rr = abs(best.tp_price - best.entry_price) / max(abs(best.entry_price - best.sl_price), spec.point)
-        if ml_p < effective_ml_cutoff(shadow_cfg.ai.ml_min_probability, sig_rr):
-            return
-
-        learning_context = entry_provenance(
-            shadow_cfg, cand.version_id, bars[-1].timestamp - self.server_offset_sec, spec,
-            environment="simulator" if self.config.app.trading_mode == TradingMode.SIMULATOR else "shadow")
-        learning_context["model_components"] = {"ml": cand.version_id if sh_ml is self.shadow_ml_labeler else self.gate.active_snapshot.version_id}
-        base_ver = cand.version_id
-        stages = self._stages_inside(best, entry, best.tp_price)
-        changed = False
-
-        # 1) Pure Challenger (Raw): opens before filters & discretionary filters for direct A/B comparison
-        if sym not in self.shadow_raw_positions:
-            self.shadow_raw_positions[sym] = ShadowPosition(
-                symbol=sym,
-                strategy_id=best.strategy_id,
-                regime=regime,
-                side=best.side,
-                entry_price=round(entry, spec.digits),
-                sl=round(best.sl_price, spec.digits),
-                tp=round(best.tp_price, spec.digits),
-                risk_dist=risk_d,
-                open_time=now_sec,
-                ml_conf=ml_p,
-                dl_conf=sh_dl_pred.prob_up if best.side == Side.BUY else sh_dl_pred.prob_down,
-                spread_pts=spread_pts,
-                volume=1.0,
-                version_id=f"{base_ver}-raw",
-                entry_features=feat.tolist(),
-                learning_context=learning_context,
-                tp_stages=list(stages),
-            )
-            changed = True
-
-        # 2) Filtered Challenger: passes P0 Entry Filters
-        if sym not in self.shadow_positions:
-            side_sign = 1.0 if best.side == Side.BUY else -1.0
-            entry_ctx = {
-                "htf_m15": alignment(side_sign, htf[0]),
-                "htf_h1": alignment(side_sign, htf[1]),
-                "session": session_of(bars[-1].timestamp, self.server_offset_sec),
-                "ichi_m15": int(ichi_m15 * side_sign),
-            }
-            if not self._entry_filter(entry_ctx, strategy_id=best.strategy_id, regime=regime.value).code:
-                size_mult = 1.0
-                allowed = True
-                if allowed:
-                    self.shadow_positions[sym] = ShadowPosition(
-                        symbol=sym,
-                        strategy_id=best.strategy_id,
-                        regime=regime,
-                        side=best.side,
-                        entry_price=round(entry, spec.digits),
-                        sl=round(best.sl_price, spec.digits),
-                        tp=round(best.tp_price, spec.digits),
-                        risk_dist=risk_d,
-                        open_time=now_sec,
-                        ml_conf=ml_p,
-                        dl_conf=sh_dl_pred.prob_up if best.side == Side.BUY else sh_dl_pred.prob_down,
-                        spread_pts=spread_pts,
-                        volume=round(size_mult, 2),
-                        version_id=base_ver,
-                        entry_features=feat.tolist(),
-                        learning_context=learning_context,
-                        tp_stages=list(stages),
-                    )
-                    changed = True
-
-        if changed:
-            await self._save_arena()
-
     async def _update_shadow_positions_on_tick(self, tk: TickSnapshot, now_sec: int) -> None:
         spec = self.specs.get(tk.symbol)
         spread_px = (tk.ask - tk.bid) if tk.ask > tk.bid else (tk.spread_points * (spec.point if spec else 0.0))
@@ -1682,7 +1542,7 @@ class TradingOrchestrator:
         self, *, window_bars: int | None = None, research: bool = False, dry_run: bool = False,
         persist_audit: bool = True,
     ) -> dict[str, Any]:
-        """All triggers train Shared ML. Explicit Research retains a legacy comparison audit temporarily."""
+        """All training triggers use the paired Shared ML pipeline."""
         if self.evolution_running:
             return {"status": "already_running", "message": "Training or evolution cycle already in progress"}
         if self.gate.active_challenger is not None and not research:
@@ -1700,30 +1560,15 @@ class TradingOrchestrator:
             config_hash = shared_config_hash(config.model_dump(mode="json"))
             spec_hash = fingerprint({symbol: spec.model_dump(mode="json") for symbol, spec in specs.items()})
             champion_version = self.gate.active_snapshot.version_id
-            champion_ml = self.ml_labeler
             offset = self.server_offset_sec
-            self.optimizer.backtester.server_offset_sec = offset
-            replay_trades, replay_x = [], None
-            # Legacy compatibility audit is explicitly requested only by Training Ground.
-            # Scheduler, backfill warmup and Evolution never fit the old classifier.
-            if research:
-                self.training_phase = "replaying"
-                _, replay_trades, (replay_x, _) = await self._training_compute(
-                    self.optimizer.backtester.run, bars_map, config, specs=specs, collect_meta_samples=True,
-                )
-                for trade in replay_trades:
-                    trade.open_time -= offset
-                    trade.close_time -= offset
-                if not dry_run:
-                    await self.experiences.record_replay(replay_trades, replay_x)
-
-            cutoff = self.optimizer.train_cutoff(bars_map) - offset
+            self.backtester.server_offset_sec = offset
+            cutoff = self.backtester.train_cutoff(bars_map) - offset
             paired_summary = None
             shared_report = None
             preview_candidate = None
             self.training_phase = "paired_replay"
             paired = await self._training_compute(
-                self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                self.backtester.collect_style_pairs, bars_map, config,
                 specs, cutoff_utc=cutoff,
             )
             if not dry_run:
@@ -1734,16 +1579,16 @@ class TradingOrchestrator:
                 "status": "RESEARCH_ONLY",
             }
             # Global chronological boundaries come from bars, never selected outcomes.
-            validation_end = self.optimizer.train_cutoff(bars_map, train_ratio=.825) - offset
+            validation_end = self.backtester.train_cutoff(bars_map, train_ratio=.825) - offset
             gate_end = min(bars[-1].timestamp + 61 - offset for bars in bars_map.values())
             embargo = 12 * 60
             if cutoff + embargo < validation_end and validation_end + embargo < gate_end:
                 validation = await self._training_compute(
-                    self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                    self.backtester.collect_style_pairs, bars_map, config,
                     specs, start_utc=cutoff + embargo, cutoff_utc=validation_end,
                 )
                 gate_data = await self._training_compute(
-                    self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                    self.backtester.collect_style_pairs, bars_map, config,
                     specs, start_utc=validation_end + embargo, cutoff_utc=gate_end,
                 )
                 self.training_phase = "shared_return_training"
@@ -1756,7 +1601,7 @@ class TradingOrchestrator:
                     from backend.evolution.portfolio import run_portfolio
                     self.training_phase = "portfolio_replay"
                     portfolio = await self._training_compute(
-                        run_portfolio, self.optimizer.backtester, bars_map, config,
+                        run_portfolio, self.backtester, bars_map, config,
                         specs, shared_model, start_utc=validation_end + embargo,
                         cutoff_utc=gate_end,
                     )
@@ -1801,20 +1646,6 @@ class TradingOrchestrator:
                 shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
                                  "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
                                  "validation_pairs": 0, "gate_pairs": 0, "validation": None, "gate": None}
-            wfo = None
-            if research:
-                samples = await self.experiences.training_samples(
-                    train_cut=cutoff, half_life_days=config.evolution.recency_half_life_days,
-                    replay=(replay_trades, replay_x) if dry_run else None,
-                    config_snapshot=config.model_dump(mode="json"), persist_snapshot=not dry_run,
-                )
-                self.training_phase = "training_and_validation"
-                wfo = await self._training_compute(
-                    self.optimizer.run, bars_map, config, None,
-                    specs, None, champion_ml, config.evolution.param_window_bars,
-                    ml_samples=samples,
-                )
-
             self.training_phase = "saving_results"
             candidate = None
             candidate_status = None
@@ -1841,32 +1672,39 @@ class TradingOrchestrator:
                 "challenger_status": candidate_status,
                 "challenger": candidate.model_dump(mode="json") if candidate else None,
                 "reflection": None,  # legacy response field; no reflection is generated
-                "ml_train": wfo.ml_train_summary if wfo is not None else None,
-                "ml_decision": wfo.ml_decision if wfo is not None else None,
+                "ml_train": None,
+                "ml_decision": None,
                 "training_bars": {symbol: len(bars) for symbol, bars in bars_map.items()},
                 "train_cut_utc": cutoff,
-                "learning_dataset": self.experiences.last_dataset if research else None,
+                "learning_dataset": paired_summary,
                 "paired_dataset": paired_summary,
                 "shared_return": shared_report,
             }
-            if research and wfo is not None:
-                audit = await self._training_compute(
-                    build_training_audit,
-                    result=wfo, bars_by_symbol=bars_map, config=config,
-                    champion_ml=champion_ml, server_offset_sec=offset, window_bars=limit,
-                    dry_run=dry_run, challenger_status=candidate_status,
-                )
-                audit["train_cut_utc"] = cutoff
-                audit["learning_dataset"] = self.experiences.last_dataset
-                audit["paired_dataset"] = paired_summary
-                audit["shared_return"] = shared_report
+            if research:
+                warnings = []
+                if shared_report["status"] != "RESEARCH_PASS":
+                    warnings.append("Shared expected-return research gate not passed.")
+                portfolio = shared_report.get("portfolio")
+                if portfolio is None or portfolio["status"] != "PORTFOLIO_RESEARCH_PASS":
+                    warnings.append("Portfolio research evidence is insufficient or rejected.")
+                warnings.append("Forward validation pending; no execution authority. M1 margin proxy, no historical swap/news.")
+                audit = {"kind": "SHARED_RETURN_V3",
+                         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                         "window_bars": limit, "server_offset_sec": offset, "dry_run": dry_run,
+                         "force": False, "mode_label": "DRY RUN" if dry_run else "RESEARCH ONLY",
+                         "train_cut_utc": cutoff, "paired_dataset": paired_summary,
+                         "shared_return": shared_report, "warnings": warnings,
+                         "coverage": [{"symbol": sym, "bars": len(bars)} for sym, bars in sorted(bars_map.items())],
+                         "markdown_report": "# Shared ML — Training & OOS Audit\n\n## Data Coverage\n\n" +
+                             "\n".join(f"- {sym}: {len(bars)} M1 bars" for sym, bars in sorted(bars_map.items())) +
+                             "\n\n## Validation warnings\n\n" + "\n".join(f"- {w}" for w in warnings)}
                 if paired_summary is not None:
                     audit["markdown_report"] += (
                         "\n\n## Paired Normal / Fixed Hit & Run dataset (research only)\n\n"
                         f"- Dataset: {paired_summary['dataset_id']}\n"
                         f"- Complete pairs: {paired_summary['complete_pairs']}\n"
                         f"- Infeasible: {paired_summary['infeasible']}; censored: {paired_summary['censored']}\n"
-                        "- Not consumed by the current binary classifier or used to authorize orders.\n"
+                        "- Consumed by Shared ML only; no order authority.\n"
                     )
                 if shared_report is not None:
                     audit["markdown_report"] += (
@@ -1875,7 +1713,7 @@ class TradingOrchestrator:
                         f"- Pairs train / validation / final holdout: {shared_report['train_pairs']} / "
                         f"{shared_report['validation_pairs']} / {shared_report['gate_pairs']}\n"
                         f"- Saved research artifact: {shared_report['artifact_saved']}\n"
-                        "- No authority to activate or dispatch orders. Portfolio validation pending.\n"
+                        "- No authority to activate or dispatch orders. Forward validation pending.\n"
                     )
                     for partition in ("validation", "gate"):
                         stats = shared_report.get(partition)
@@ -1979,22 +1817,6 @@ class TradingOrchestrator:
             return
         self._install_shared_preview(model, manifest)
 
-    def _version_model_path(self, version_id: str) -> str:
-        safe = "".join(ch if (ch.isalnum() or ch in ".-_") else "_" for ch in version_id)
-        return f"{self.config.app.snapshots_dir}/ml_lite_{safe}.pkl"
-
-    def _save_version_models(self, version_id: str, ml_labeler: CalibratedMetaLabeler | None) -> None:
-        if ml_labeler is not None and ml_labeler.trained:
-            ml_labeler.save(self._version_model_path(version_id))
-
-    def _read_version_models(self, version_id: str) -> CalibratedMetaLabeler:
-        # V2 models used CNN features. Never load them as Lite models.
-        ml_path = self._version_model_path(version_id)
-        ml = CalibratedMetaLabeler()
-        if Path(ml_path).exists() and not ml.load(ml_path):
-            raise RuntimeError(f"Unable to load Lite ML snapshot {version_id}")
-        return ml
-
     async def promote_active_challenger(self, note: str = "Approved by operator") -> Any:
         """Publish the approved config and staged models together."""
         async with self._champion_lock:
@@ -2002,6 +1824,8 @@ class TradingOrchestrator:
             candidate = gate.active_challenger
             shared_model = None
             manifest = candidate.shared_research if candidate else None
+            if manifest is None:
+                return None
             if manifest is not None:
                 if candidate.status != "PENDING_APPROVAL" or candidate.parent_version_id != gate.active_snapshot.version_id:
                     return None
@@ -2015,15 +1839,9 @@ class TradingOrchestrator:
             snapshot = gate.promote_active_challenger(note=note, current_equity=self.account.equity)
             if snapshot is None:
                 return None
-            ml = self.shadow_ml_labeler if self.shadow_ml_labeler is not None else self.ml_labeler
-            self._save_version_models(self.gate.active_snapshot.version_id, self.ml_labeler)
-            self._save_version_models(snapshot.version_id, ml)
             await self.db.save_gate_state(gate.snapshots, candidate)
             self.gate = gate
-            self.ml_labeler = ml
             self.apply_champion_config(gate.active_config)
-            self.shadow_ml_labeler = None
-            self.shadow_suite = None
             self._install_shared_preview(shared_model, manifest)
             return snapshot
 
@@ -2035,12 +1853,9 @@ class TradingOrchestrator:
                 return False
             await self.db.save_challenger(candidate)
             self.gate = gate
-            self.shadow_ml_labeler = None
-            self.shadow_suite = None
             return True
 
     async def _commit_rollback(self, gate: ChampionChallengerGate, version_id: str) -> None:
-        ml = self._read_version_models(version_id)
         manifest = gate.active_snapshot.shared_research
         shared_model = await self._load_shared_bundle(manifest) if manifest is not None else None
         candidate = gate.active_challenger
@@ -2048,10 +1863,7 @@ class TradingOrchestrator:
             gate.reject_active_challenger("Champion changed during Shadow Arena")
         await self.db.save_gate_state(gate.snapshots, candidate)
         self.gate = gate
-        self.ml_labeler = ml
         self.apply_champion_config(gate.active_config)
-        self.shadow_suite = None
-        self.shadow_ml_labeler = None
         self._install_shared_preview(shared_model, manifest)
 
     async def _check_champion_rollback(self) -> Any:
@@ -2133,8 +1945,8 @@ class TradingOrchestrator:
             "ml_min_oos_gain": self.config.evolution.ml_min_oos_gain,
             "server_offset_sec": offset,
             "coverage": coverage,
-            "ml_champion": self.ml_labeler.diagnostics(),
-            "last_audit": self.last_research_audit,
+            "shared_champion": self.shared_model_status(),
+            "last_audit": self.last_research_audit if (self.last_research_audit or {}).get("kind") == "SHARED_RETURN_V3" else None,
         }
 
     async def import_research_csv(self, filename: str, content: str) -> dict[str, Any]:

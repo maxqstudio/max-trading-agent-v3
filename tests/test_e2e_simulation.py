@@ -82,13 +82,13 @@ def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path:
 
             brain = client.get("/api/brain?symbol=XAUUSD").json()
             assert "bandit_matrix" not in brain and "rl_exit_grid" not in brain
-            assert "ml_diagnostics" in brain and "dl_prediction" not in brain
+            assert "shared_model" in brain and "ml_diagnostics" not in brain and "dl_prediction" not in brain
 
             # 5. All regular Evolution triggers must use Shared ML, never train legacy WFO.
             def legacy_forbidden(*args, **kwargs):
                 raise AssertionError('Legacy replay or classifier training called by Evolution')
-            monkeypatch.setattr(orch.optimizer.backtester, 'run', legacy_forbidden)
-            monkeypatch.setattr(orch.optimizer, 'run', legacy_forbidden)
+            monkeypatch.setattr(orch.backtester, 'run', legacy_forbidden)
+            assert not hasattr(orch, 'optimizer') and not hasattr(orch, 'ml_labeler')
             evo = client.post("/api/evolution/run").json()
             assert evo["status"] == "completed"
             assert "challenger" in evo and "reflection" in evo

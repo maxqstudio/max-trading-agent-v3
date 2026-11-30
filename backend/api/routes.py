@@ -112,9 +112,8 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
         sym = symbol if symbol in orchestrator.specs else orchestrator.config.instruments.symbols[0]
         return {
             "symbol": sym,
-            "ml_diagnostics": orchestrator.ml_labeler.diagnostics(),
+            "shared_model": orchestrator.shared_model_status(),
             "shared_preview": orchestrator.shared_preview_view(sym),
-            "ml_min_probability": orchestrator.config.ai.ml_min_probability,
             "bars": [b.model_dump() for b in list(orchestrator.bars.get(sym, ()))[-32:]],
         }
 

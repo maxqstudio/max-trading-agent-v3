@@ -577,26 +577,13 @@ async def test_shadow_challenger_respects_deterministic_p0_filters(tmp_path):
 
         strong = BacktestMetrics(total_trades=40, profit_factor=1.6, expectancy_r=0.3)
         orch.gate.submit_candidate(cfg, [], strong, BacktestMetrics())
-        orch.shadow_suite = StrategySuite.from_config(cfg)
-        orch.shadow_suite.scan_all = lambda *a, **kw: [sig_buy]
-        dl = DLPrediction(prob_up=0.70, prob_down=0.15, prob_flat=0.15, vol_expansion=0.5, trained=True)
-
-        # Raw and filtered books still differ when deterministic filters block.
-        # 2. Micro Breakout in RANGING -> deterministic filter blocks the filtered book.
-        orch.config.filters.block_breakout_in_ranging = True
-        bo_sig = sig_buy.model_copy(update={"strategy_id": "micro_breakout"})
-        orch.shadow_suite.scan_all = lambda *a, **kw: [bo_sig]
-        await orch._scan_shadow_challenger("XAUUSD", bars, snap, MarketRegime.RANGING, dl, 10.0, spec, now_s, htf=(1, 1))
-        assert "XAUUSD" not in orch.shadow_positions
-        orch.config.filters.block_breakout_in_ranging = False
-
-        # 3. Liquidity sweep can enter the filtered book without provider review.
-        orch.shadow_suite.scan_all = lambda *a, **kw: [sig_buy]
-        await orch._scan_shadow_challenger("XAUUSD", bars, snap, MarketRegime.RANGING, dl, 10.0, spec, now_s, htf=(1, 1))
-        assert "XAUUSD" in orch.shadow_positions
-        assert orch.shadow_positions["XAUUSD"].volume == 1.0
+        # Legacy classifier Challenger cannot be promoted or open new shadow positions.
+        cand = orch.gate.active_challenger
+        cand.status = "PENDING_APPROVAL"
+        assert await orch.promote_active_challenger() is None
+        assert not hasattr(orch, "_scan_shadow_challenger")
+        assert orch.shadow_positions == {} and orch.shadow_raw_positions == {}
         assert fake.calls == 0
-        assert "XAUUSD" in orch.shadow_raw_positions
 
         # 4. Reset clears both Challenger books cleanly to $10,000
         await orch.reset_paper_books(reset_learners=True)
@@ -829,42 +816,22 @@ async def test_p0_atomic_champion_bundle_promote_and_rollback(tmp_path):
         orch = TradingOrchestrator(cfg, env, db, llm_router=LLMRouter(resolved=[]))
         await orch.initialize_from_storage()
 
-        # Seed distinct Champion v1 ML weights.
-        rng = np.random.default_rng(1)
-        x_tab = rng.normal(size=(60, 24))
-        y_tab = (x_tab[:, 0] > 0).astype(np.int64)
-        orch.ml_labeler = CalibratedMetaLabeler(random_state=10)
-        orch.ml_labeler.fit_purged_walk_forward(x_tab, y_tab)
-        v1_ver = orch.gate.active_snapshot.version_id
-        v1_probs = orch.ml_labeler.predict_proba_batch(x_tab).copy()
-
-        # Stage Challenger v2 with distinct ML weights
+        # Legacy snapshot artifacts stay on disk but are not restored by V3.
+        initial = orch.gate.active_snapshot.version_id
+        artifact = tmp_path / "snaps" / f"ml_lite_{initial}.pkl"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(b"retired classifier")
         strong = BacktestMetrics(total_trades=40, profit_factor=1.6, sharpe_ratio=2.0, expectancy_r=0.3, max_drawdown_pct=1.0, mc_p95_dd_pct=2.0)
-        base = BacktestMetrics(total_trades=40, profit_factor=1.2, sharpe_ratio=1.0, expectancy_r=0.1, max_drawdown_pct=2.0, mc_p95_dd_pct=3.0)
-        cand = orch.gate.submit_candidate(cfg, [ParameterPatch(path="ai.ml_min_probability", old_value=0.56, new_value=0.60)], strong, base)
-        assert cand.status == "SHADOWING"
-
-        cand_ml = CalibratedMetaLabeler(random_state=99)
-        cand_ml.fit_purged_walk_forward(x_tab, 1-y_tab)
-        v2_probs = cand_ml.predict_proba_batch(x_tab).copy()
-        assert not np.allclose(v1_probs, v2_probs)
-        orch.shadow_ml_labeler = cand_ml
-        orch._save_version_models(cand.version_id, cand_ml)
-
-        # While SHADOWING: Champion weights MUST remain v1, and premature promote MUST return None
-        assert np.allclose(orch.ml_labeler.predict_proba_batch(x_tab), v1_probs)
-        assert await orch.promote_active_challenger("premature") is None
-
-        # Pass Shadow Arena -> PENDING_APPROVAL -> atomic promote activates v2 ML weights
+        cand = orch.gate.submit_candidate(cfg, [], strong, BacktestMetrics())
         cand.status = "PENDING_APPROVAL"
-        promoted = await orch.promote_active_challenger("validated")
-        assert promoted is not None
-        assert np.allclose(orch.ml_labeler.predict_proba_batch(x_tab), v2_probs)
-        assert orch.shadow_ml_labeler is None
-
-        # Atomic rollback to v1 MUST restore v1 ML weights too!
-        restored = await orch.rollback_champion(v1_ver)
-        assert restored is not None
-        assert np.allclose(orch.ml_labeler.predict_proba_batch(x_tab), v1_probs)
+        await db.save_challenger(cand)
+        assert await orch.promote_active_challenger() is None
+        reborn = TradingOrchestrator(cfg, env, db)
+        await reborn.initialize_from_storage()
+        assert reborn.gate.active_challenger is None
+        assert reborn.gate.active_snapshot.version_id == initial
+        assert not hasattr(reborn, "ml_labeler")
+        assert artifact.read_bytes() == b"retired classifier"
+        assert reborn.shared_preview_view("XAUUSD")["action"] == "no_trade"
     finally:
         await db.close()
