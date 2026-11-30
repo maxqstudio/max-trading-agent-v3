@@ -92,6 +92,7 @@ coverage and actual Owner-forward learning acceptance remain unverified.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
+npm --prefix frontend test
 npm --prefix frontend run build
 git diff --check
 ```

@@ -340,3 +340,27 @@ OHLC fields at shift zero: XAUUSD 1,102/1,102, EURUSD 1,027/1,027, GBPUSD and US
 clock representation for those samples, not absolute UTC or historical DST correctness.
 It does not authorize reinterpreting stored timestamps. Two synthetic regression cases
 verify the comparison detects zero/7,200-second shifts without modifying database bytes.
+
+## Settlement push and real fitter consumption regression
+
+Manual paper settlement now schedules a tracked telemetry push immediately after
+the committed close. The UI no longer depends on a subsequent market tick to remove
+the position or update book equity. A websocket-frame regression closes a position
+without sending another tick and verifies the resulting position/equity/exit event.
+
+The WFO and final fit now share one `_fit_shared_partition` wrapper around the existing
+executor and `train_shared_return`. The human-pair integration regression passes its
+eligible original-policy outcomes through that exact production fit path, combined
+with explicitly synthetic historical fixtures. HistGradientBoosting fits 121 pairs;
+the persisted consumption records bind to that fitted dataset/model. Dry-run fitting
+does not record consumption and neither fit replaces the active model. This is stronger
+synthetic pipeline evidence, not actual Owner-forward training evidence.
+
+Live forming candles now retain observed intrabar high/low across price reversals,
+reset at the next candle or symbol, and preserve prior bars immutably. Three Node
+built-in frontend regressions cover those cases; CI runs them before frontend build.
+No test framework or runtime dependency was added. Existing canvas engine is retained.
+
+Validation: full Python suite **408 passed in 50.97s**; focused manual/training/CLI
+tests **34 passed**; frontend regressions **3 passed**; production build passed
+(1,601 modules); whitespace check passed. Final-head GitHub checks remain pending.

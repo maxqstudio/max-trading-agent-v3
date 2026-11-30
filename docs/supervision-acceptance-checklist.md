@@ -28,13 +28,13 @@ does not equate synthetic regression success with Owner/broker runtime acceptanc
 | Correct target semantics and fixed bracket invariants | paired builder, source merge, human schema and exit helpers | Manual labels excluded; original-policy labels eligible only with compatible complete pairs |
 | Source weighting, dedup and chronological cutoffs | Experience Hub, merge_style_training_sources; integrity/mixed-source tests | Preserved; mixed actual/virtual pair uses conservative trust |
 | Scheduled batching, minimum samples, prior model retention/concurrency | existing scheduler and executor; lifecycle, fitting/paper-concurrency tests | Verified by regression; no per-trade fitting |
-| Actual training consumption and persistence | per-fit intervention/dataset/model/phase ledger; reconnect/idempotency tests | Wired and fixture-tested; actual Owner outcome consumption remains missing |
+| Actual training consumption and persistence | production fit wrapper, real HistGradientBoosting fit of fixture + eligible human pairs, per-fit ledger and restart tests | Synthetic fitter consumption proven; actual Owner outcome consumption remains missing |
 | ML-unavailable abstention, Quant paper collection | Shared ML status/action and independent paper books; existing tests | Preserved; no silent ML-to-Quant fallback |
 | Single/quad, independent selectors, enlarge/expand/restore | MarketWatch component; recorded synthetic browser workflow | Verified at desktop and 320px; panel settings retained |
 | Existing chart engine/indicators, book overlays and manual marker identity | LiveCandleChart, UTC display bars, settlement metadata; chart identity test | Implemented; chart renderer preserves existing engine/theme |
 | One telemetry connection, bounded bars, hidden pause and cached layers | one useLiveTelemetry owner, chart layer cache/visibility guard | Source verified and browser no-console-error smoke; no quantitative performance benchmark claimed |
 | Human diagnostics/filtering in existing four pages | HumanSupervisionView, authenticated endpoint, ledger-derived summaries | Implemented; symbol filtering browser-verified, other filters regression/source-verified |
-| Full regression/build/secret scan/CI at final head | evidence report and GitHub Actions diagnostics | Local 405 passed and all CI checks passed at dbb2fee; final follow-up revision checks pending |
+| Full regression/build/secret scan/CI at final head | evidence report and GitHub Actions diagnostics | Local Python 408 passed, frontend 3 passed/build passed; final follow-up revision CI pending |
 | Browser/accessibility/antislop AFTER audit | recorded desktop/mobile smoke, audits 001/002 and keyboard retest | Scoped modal/focus/contrast defects repaired and browser verified; no whole-application accessibility certification |
 | Owner final workflow and independent forward acceptance | actual broker probe versus synthetic workflow evidence | Not yet proven on updated EA and actual Owner experiences |
 

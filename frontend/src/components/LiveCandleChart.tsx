@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Bar, LivePosition, PaperPosition, RadarSymbol } from '../types/trading';
 import { human } from '../labels';
+import { advanceFormingCandle } from './forming-candle';
 
 export interface ChartPosition {
   symbol: string;
@@ -80,6 +81,7 @@ function fmtTimeHHMM(tsSec: number): string {
 
 export const LiveCandleChart: React.FC<Props> = ({ symbolData, position, active = true, markers = [] }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const formingCandle = useRef<Bar | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const layerCache = useRef<{key: string; image: HTMLCanvasElement; hi: number; lo: number} | null>(null);
   const [inViewport, setInViewport] = useState(true);
@@ -122,18 +124,9 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position, active 
   );
   const liveBar: Bar | null =
     hasLiveCandle && symbolData && lastClosed
-      ? {
-          symbol: symbolData.symbol,
-          timeframe: 'M1',
-          timestamp: lastClosed.timestamp + 60,
-          open: lastClosed.close,
-          high: Math.max(lastClosed.close, symbolData.bid),
-          low: Math.min(lastClosed.close, symbolData.bid),
-          close: symbolData.bid,
-          volume: 0,
-          spread_points: symbolData.spread_points,
-        }
+      ? advanceFormingCandle(formingCandle.current, lastClosed, symbolData.symbol, symbolData.bid, symbolData.spread_points)
       : null;
+  formingCandle.current = liveBar;
   const displayBars = liveBar ? [...closedVisible, liveBar] : closedVisible;
 
   useEffect(() => {

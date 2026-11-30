@@ -1717,6 +1717,10 @@ class TradingOrchestrator:
                 if spec is None or spec.tick_size <= 0 or spec.tick_value <= 0:
                     return {"position_id": position_id, "status": "FAILED", "reason": "BROKER_SPEC_REQUIRED"}
                 trade = await self._settle_paper_position(name, p, tk, int(time.time()), "MANUAL_OWNER_CLOSE")
+                if self.ws_clients:
+                    task = asyncio.create_task(self.broadcast_state())
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._bg_tasks.discard)
                 return {"position_id": position_id, "status": "CLOSED", "trade_id": trade.trade_id, "net_pnl": trade.pnl_money}
         return {"position_id": position_id, "status": "ALREADY_CLOSED_OR_UNKNOWN"}
 
@@ -2080,6 +2084,14 @@ class TradingOrchestrator:
             self.training_executor, partial(function, *args, **kwargs),
         )
 
+    async def _fit_shared_partition(self, train, validation, gate, *, phase: str, dry_run: bool):
+        from backend.evolution.meta_labeler import train_shared_return
+        model, report = await self._training_compute(train_shared_return, train, validation, gate)
+        if model.trained and not dry_run:
+            await self.db.record_human_training_consumption(train,
+                model_version=model.dataset_id, phase=phase, trained_at_ms=utc_now_ms())
+        return model, report
+
     async def stop_background_tasks(self) -> None:
         tasks = self._bg_tasks
         for task in tasks:
@@ -2206,7 +2218,7 @@ class TradingOrchestrator:
                 specs, cutoff_utc=common_end,
             )
             from backend.evolution.meta_labeler import (
-                collect_oos_predictions, merge_style_training_sources, train_shared_return,
+                collect_oos_predictions, merge_style_training_sources,
             )
             from backend.evolution.portfolio import run_portfolio
 
@@ -2251,8 +2263,8 @@ class TradingOrchestrator:
                 train_data = await partition(fold["in_sample_start_utc"], fold["train_cutoff_utc"])
                 validation_data = await partition(fold["validation_start_utc"], fold["validation_cutoff_utc"])
                 oos_data = await partition(fold["oos_start_utc"], fold["oos_cutoff_utc"])
-                fold_model, fold_report = await self._training_compute(
-                    train_shared_return, train_data, validation_data, oos_data,
+                fold_model, fold_report = await self._fit_shared_partition(
+                    train_data, validation_data, oos_data, phase=f"wfo_fold_{fold['fold']}", dry_run=dry_run,
                 )
                 fold_result = {
                     **fold, "status": fold_report["status"],
@@ -2263,9 +2275,6 @@ class TradingOrchestrator:
                     "validation": fold_report.get("validation"), "oos": fold_report.get("gate"),
                 }
                 if fold_model.trained:
-                    if not dry_run:
-                        await self.db.record_human_training_consumption(train_data,
-                            model_version=fold_model.dataset_id, phase=f"wfo_fold_{fold['fold']}", trained_at_ms=utc_now_ms())
                     fold_result["model_dataset_id"] = fold_model.dataset_id
                     model_schedule.append({"start_utc": fold["oos_start_utc"],
                                            "cutoff_utc": fold["oos_cutoff_utc"], "model": fold_model})
@@ -2314,14 +2323,11 @@ class TradingOrchestrator:
             gate_data = await partition(final["holdout_start_utc"], final["holdout_cutoff_utc"])
             self.training_phase = "final_untouched_holdout_training"
             await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
-            shared_model, shared_report = await self._training_compute(
-                train_shared_return, train_data, validation_data, gate_data,
+            shared_model, shared_report = await self._fit_shared_partition(
+                train_data, validation_data, gate_data, phase="final_fit", dry_run=dry_run,
             )
             portfolio = None
             if shared_model.trained:
-                if not dry_run:
-                    await self.db.record_human_training_consumption(train_data,
-                        model_version=shared_model.dataset_id, phase="final_fit", trained_at_ms=utc_now_ms())
                 self.training_phase = "final_holdout_portfolio_replay"
                 await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
                 portfolio = await self._training_compute(

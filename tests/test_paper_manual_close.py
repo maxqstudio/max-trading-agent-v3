@@ -284,6 +284,25 @@ async def test_completed_original_policy_pair_enters_shared_dataset_with_lineage
     await arena.db.close()
     await arena.db.connect()
     assert await arena.db.list_human_training_consumption() == ledger
+    # Exercise the exact fit/consumption path used by both scheduled WFO and final fit.
+    from test_shared_return import dataset, signed
+    historical = dataset(now-20000, 120)
+    historical["cutoff"] = data["cutoff"]
+    signed(historical)
+    training = merge_style_training_sources(historical, data, source_weights=arena.config.experiences.source_weights)
+    prior_model = arena.shared_preview_model
+    validation, gate = dataset(now+1000, 40), dataset(now+5000, 40)
+    dry_model, _ = await arena._fit_shared_partition(training, validation, gate, phase="dry-fit", dry_run=True)
+    assert dry_model.trained
+    assert len(await arena.db.list_human_training_consumption()) == human_count
+    model, _ = await arena._fit_shared_partition(training, validation, gate, phase="synthetic-cpu-fit", dry_run=False)
+    assert model.trained and model.train_pairs == 121
+    after_fit = await arena.db.list_human_training_consumption()
+    fitted = [row for row in after_fit if row["phase"] == "synthetic-cpu-fit"]
+    assert len(fitted) == human_count
+    assert all(row["dataset_id"] == training["dataset_id"] and row["model_version"] == model.dataset_id for row in fitted)
+    assert arena.shared_preview_model is prior_model
+
 
 
 async def test_paper_close_and_counterfactual_continue_during_cpu_fitting(arena):
@@ -397,3 +416,23 @@ async def test_chart_display_utc_does_not_mutate_stored_bars_and_identifies_clos
     assert event["metadata"]["paper_book"] == "normal"
     assert event["metadata"]["position_id"] == arena._paper_position_id("normal", p)
     assert abs(event["metadata"]["close_time"] - int(time.time())) < 5
+
+
+async def test_manual_settlement_pushes_telemetry_without_waiting_for_market_tick(arena):
+    received = asyncio.Event()
+    frames = []
+    class Socket:
+        async def send_json(self, payload):
+            frames.append(payload)
+            received.set()
+    socket = Socket()
+    arena.ws_clients.add(socket)
+    p = position()
+    arena.paper_books["normal"].positions[p.symbol] = p
+    result = await arena.close_paper_position(arena._paper_position_id("normal", p))
+    assert result["status"] == "CLOSED"
+    await asyncio.wait_for(received.wait(), 2)
+    assert frames[-1]["paper"]["positions"] == []
+    assert frames[-1]["paper"]["books"]["normal"]["equity"] == arena.paper_books["normal"].equity
+    assert frames[-1]["decisions"][0]["metadata"]["exit_reason"] == "MANUAL_OWNER_CLOSE"
+    arena.ws_clients.clear()
