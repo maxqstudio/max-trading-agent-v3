@@ -206,7 +206,7 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     ) == 0
     dry_report = capsys.readouterr().out
     assert not dry_snapshots.exists()
-    assert "Shared ML — Training & OOS Audit" in dry_report
+    assert "Shared ML: Training & OOS Audit" in dry_report
     assert "Data Coverage" in dry_report
     assert "INSUFFICIENT_COVERAGE" in dry_report
     assert "Model fitting: not attempted" in dry_report
@@ -231,7 +231,7 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     train_report = capsys.readouterr().out
     assert not (live_snapshots / "dl_champion.npz").exists()
     assert not (live_snapshots / "ml_champion.pkl").exists()
-    for field in ("Shared ML — Training & OOS Audit", "INSUFFICIENT_COVERAGE", "Walk-forward folds: 0",
+    for field in ("Shared ML: Training & OOS Audit", "INSUFFICIENT_COVERAGE", "Walk-forward folds: 0",
                   "Model fitting: not attempted", "No broker or Champion authority"):
         assert field in train_report
 
