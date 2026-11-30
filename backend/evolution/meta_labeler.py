@@ -4,7 +4,7 @@ import pickle
 import hashlib
 import io
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -236,10 +236,91 @@ def validate_style_dataset(payload: dict) -> list[list[dict]]:
         a, b = rows
         if any(a[k] != b[k] for k in ("symbol", "strategy_id", "side", "decision_time_utc", "open_time_utc")):
             raise ValueError("Mismatched opportunity")
+        if a.get("source", "BACKTEST") != b.get("source", "BACKTEST"):
+            raise ValueError("Paired outcome sources do not match")
         pairs.append(sorted(rows, key=lambda r: r["style"]))
     if payload["diagnostics"]["complete_pairs"] != len(pairs):
         raise ValueError("Incorrect pair count")
     return sorted(pairs, key=lambda p: (p[0]["decision_time_utc"], p[0]["opportunity_id"]))
+
+
+def merge_style_training_sources(
+    historical: dict, paper: dict, *, source_weights: dict[str, float], half_life_days: float = 5.0,
+) -> dict:
+    """Merge closed paired sources once per opportunity, favoring the most trusted compatible source."""
+    if historical.get("feature_schema") != STYLE_FEATURE_SCHEMA or paper.get("feature_schema") != STYLE_FEATURE_SCHEMA:
+        raise ValueError("Cannot mix incompatible paired feature schemas")
+    equity = float(historical["reference_equity"])
+    if float(paper["reference_equity"]) != equity:
+        raise ValueError("Paired sources use different risk denominators")
+    if float(half_life_days) <= 0:
+        raise ValueError("Recency half-life must be positive")
+    candidates: dict[str, tuple[float, int, list[dict]]] = {}
+    source_priority = {"PAPER": 0, "SHADOW": 1, "LIVE": 2, "BACKTEST": 3}
+    duplicate_sources = 0
+    for dataset in (historical, paper):
+        for pair in _pairs_by_identity(dataset.get("rows", [])):
+            source = str(pair[0].get("source", "BACKTEST" if dataset is historical else "PAPER")).upper()
+            if source not in source_weights:
+                continue
+            opp = str(pair[0]["opportunity_id"])
+            rank = (float(source_weights[source]), -source_priority.get(source, 99))
+            prior = candidates.get(opp)
+            if prior is not None:
+                duplicate_sources += 1
+                prior_rank = (prior[0], -prior[1])
+                if rank <= prior_rank:
+                    continue
+            candidates[opp] = (rank[0], source_priority.get(source, 99), pair)
+
+    cutoff = int(historical["cutoff"])
+    rows = []
+    source_counts = defaultdict(int)
+    symbol_counts = Counter()
+    for weight, _, pair in candidates.values():
+        source = str(pair[0].get("source", "BACKTEST")).upper()
+        # Backtest replay rows predate an explicit source field.
+        if source not in source_weights:
+            source = "BACKTEST"
+        for original in pair:
+            row = dict(original)
+            row["source"] = source
+            row["source_weight"] = float(source_weights[source])
+            age_days = max(0.0, (cutoff - int(row["open_time_utc"])) / 86400.0)
+            row["sample_weight"] = 0.5 * weight * (0.5 ** (age_days / half_life_days))
+            rows.append(row)
+        source_counts[source] += 1
+        symbol_counts[pair[0]["symbol"]] += 1
+    rows.sort(key=lambda row: (row["decision_time_utc"], row["opportunity_id"], row["style"]))
+    payload = {k: v for k, v in historical.items() if k not in ("dataset_id", "rows", "diagnostics")}
+    payload.update({
+        "rows": rows,
+        "diagnostics": {
+            **historical.get("diagnostics", {}),
+            "complete_pairs": len(candidates),
+            "training_sources": dict(source_counts),
+            "training_symbols": dict(symbol_counts),
+            "paper_pairs_collected": int(paper.get("diagnostics", {}).get("complete_pairs", 0)),
+            "duplicate_opportunities_across_sources": duplicate_sources,
+            "paper_pair_rejections": paper.get("diagnostics", {}).get("rejected", {}),
+        },
+        "source_weights": dict(source_weights), "recency_half_life_days": float(half_life_days),
+        "paper_dataset_id": paper.get("dataset_id"),
+    })
+    payload["dataset_id"] = fingerprint(payload)
+    validate_style_dataset(payload)
+    return payload
+
+
+def _pairs_by_identity(rows: list[dict]) -> list[list[dict]]:
+    groups = defaultdict(list)
+    for row in rows:
+        groups[str(row.get("opportunity_id", ""))].append(dict(row))
+    pairs = []
+    for group in groups.values():
+        if len(group) == 2 and {r.get("style") for r in group} == {"normal", "hitrun"}:
+            pairs.append(sorted(group, key=lambda row: row["style"]))
+    return pairs
 
 
 class SharedReturnModel:
@@ -262,12 +343,16 @@ class SharedReturnModel:
         rows = [r for pair in pairs for r in pair]
         x = np.asarray([r["features"] for r in rows], dtype=float)
         y = np.asarray([r["net_r"] for r in rows], dtype=float)
-        # Each opportunity has equal total mass. No randomized internal validation,
-        # no holdout-driven tuning, no clipping of adverse realized outcomes.
+        # Source trust and entry-time recency are assigned before fitting. No randomized
+        # internal validation, holdout-driven tuning, or clipping of adverse outcomes.
+        weights = np.asarray([float(r.get("sample_weight", 0.5)) for r in rows], dtype=float)
+        if not np.isfinite(weights).all() or np.any(weights <= 0):
+            raise ValueError("Invalid paired training weights")
+        weights = weights / float(np.mean(weights)) * 0.5
         model = HistGradientBoostingRegressor(loss="squared_error", max_iter=100,
                     learning_rate=.06, max_depth=4, min_samples_leaf=20,
                     l2_regularization=1.0, early_stopping=False, random_state=42)
-        model.fit(x, y, sample_weight=np.full(len(rows), .5))
+        model.fit(x, y, sample_weight=weights)
         self.model = model
         self.dataset_id = dataset["dataset_id"]
         self.train_pairs = len(pairs)
@@ -400,6 +485,33 @@ def evaluate_shared_return(model: SharedReturnModel, pairs: list[list[dict]], eq
                        "normal_baseline_mean_money": float(np.mean([r["net_money"] for r in rows if r["style"] == "normal"])),
                        "hitrun_baseline_mean_money": float(np.mean([r["net_money"] for r in rows if r["style"] == "hitrun"])),
                        "no_trade_baseline_mean_money": 0.0}}
+
+
+def collect_oos_predictions(model: SharedReturnModel, dataset: dict, *, fold: int) -> list[dict]:
+    """Persistable chronological predictions made only by the model trained before this OOS slice."""
+    pairs = validate_style_dataset(dataset)
+    if not model.trained or not pairs:
+        return []
+    output = []
+    for pair in pairs:
+        predictions = model.predict([row["features"] for row in pair])
+        decision = choose_style(predictions, [
+            {"style": row["style"], "planned_loss": row["planned_loss"]} for row in pair
+        ])
+        for row, prediction in zip(pair, predictions, strict=True):
+            output.append({
+                "fold": int(fold), "model_dataset_id": model.dataset_id,
+                "decision_time_utc": int(row["decision_time_utc"]),
+                "close_time_utc": int(row.get("close_time_utc", 0)),
+                "opportunity_id": row["opportunity_id"], "symbol": row["symbol"],
+                "strategy_id": row["strategy_id"], "regime": row.get("regime", ""),
+                "style": row["style"], "selected_action": decision["action"],
+                "predicted_net_r": float(prediction), "realized_net_r": float(row["net_r"]),
+                "realized_net_money": float(row["net_money"]),
+                "planned_loss": float(row["planned_loss"]),
+                "training_mean_r": float(model.style_means[row["style"]]),
+            })
+    return sorted(output, key=lambda row: (row["decision_time_utc"], row["opportunity_id"], row["style"]))
 
 
 def train_shared_return(train: dict, validation: dict, gate: dict) -> tuple[SharedReturnModel, dict]:

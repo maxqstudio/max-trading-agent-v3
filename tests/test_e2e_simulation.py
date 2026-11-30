@@ -90,11 +90,11 @@ def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path:
             monkeypatch.setattr(orch.backtester, 'run', legacy_forbidden)
             assert not hasattr(orch, 'optimizer') and not hasattr(orch, 'ml_labeler')
             evo = client.post("/api/evolution/run").json()
-            assert evo["status"] == "completed"
-            assert "challenger" in evo and "reflection" in evo
-            assert evo["shared_return"]["activation_allowed"] is False
-            assert evo["paired_dataset"]["persisted"] is True
-            assert evo["ml_train"] is None and evo["ml_decision"] is None
+            assert evo["status"] == "INSUFFICIENT_COVERAGE"
+            assert evo["walk_forward"]["status"] == "INSUFFICIENT_COVERAGE"
+            assert evo["message"].endswith("no model fit was attempted.")
+            assert "challenger" not in evo and "shared_return" not in evo
+            assert evo["training_bars"]
             assert client.get("/api/evolution").json()["shared_evolution"]["activation_allowed"] is False
             assert not list((tmp_path / "snaps").glob("ml_lite_*.pkl"))
 

@@ -10,7 +10,7 @@ from backend.core.config import ExperienceConfig, TradingConfig
 from backend.core.models import MarketRegime, Side, TradeRecord
 from backend.evolution.experience_hub import UnifiedExperienceHub
 from backend.evolution.experience_integrity import (
-    FEATURE_SCHEMA, dataset_arrays, entry_provenance, fingerprint,
+    FEATURE_SCHEMA, STYLE_FEATURE_NAMES, STYLE_FEATURE_SCHEMA, dataset_arrays, entry_provenance, fingerprint,
 )
 from backend.features.dataset import META_FEATURE_NAMES
 from backend.risk.manager import DEFAULT_SPECS
@@ -73,6 +73,48 @@ async def test_related_books_and_sources_do_not_multiply_market_evidence(tmp_pat
         assert len(w) == 5
         assert w.sum() <= 1
         assert hub.last_dataset["unique_opportunities"] == 1
+    finally:
+        await db.close()
+
+
+async def test_paper_style_pairs_are_paired_deduped_and_use_planned_loss(tmp_path):
+    db = Database(tmp_path / "paired.db")
+    await db.connect()
+    try:
+        hub = UnifiedExperienceHub(db)
+
+        def paper_trade(style: str, book: str, opp: str, *, money: float, close: int = 180):
+            decision_time = 60 if opp == "opp-a" else 61
+            vector = np.zeros(len(STYLE_FEATURE_NAMES), dtype=float)
+            vector[-5] = float(style == "hitrun")
+            vector[-2] = 20.0 / 10_000.0
+            context = {
+                "decision_time_utc": decision_time, "feature_schema": STYLE_FEATURE_SCHEMA,
+                "shared_style_experience": {
+                    "opportunity_id": opp, "feature_schema": STYLE_FEATURE_SCHEMA,
+                    "style": style, "book": book, "attribution": "paper_raw_execution" if book.startswith("raw") else "paper_filtered_execution",
+                    "planned_loss": 20.0, "decision_time_utc": decision_time,
+                    "entry_price": 2000.0, "sl": 1999.0, "tp": 2002.0, "volume": 0.1,
+                    "estimated_costs": {"commission": 0.7, "slippage_points": 1.0},
+                },
+            }
+            t = trade(trade_id=f"{book}-{opp}-{style}-{money}-{close}", open_time=120, close_time=close,
+                      pnl_money=money, pnl_r=99.0, learning_context=context)
+            return t, vector
+
+        for style, book in (("normal", "raw"), ("hitrun", "raw_hitrun"),
+                            ("normal", "normal"), ("hitrun", "hitrun")):
+            t, vector = paper_trade(style, book, "opp-a", money=5.0 if style == "normal" else -3.0)
+            await hub.record(t, source="PAPER", book=book, features=vector)
+        t, vector = paper_trade("normal", "raw", "opp-b", money=4.0)
+        await hub.record(t, source="PAPER", book="raw", features=vector)
+
+        data = await hub.paired_style_dataset(cutoff=200, reference_equity=10_000.0)
+        assert data["diagnostics"]["complete_pairs"] == 1
+        assert data["diagnostics"]["incomplete_pairs"] == 1
+        assert len(data["rows"]) == 2
+        assert {row["net_r"] for row in data["rows"]} == {0.25, -0.15}
+        assert {row["source"] for row in data["rows"]} == {"PAPER"}
     finally:
         await db.close()
 

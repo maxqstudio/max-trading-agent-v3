@@ -13,6 +13,7 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from dataclasses import asdict, dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from backend.bridge.state_machine import IdempotentOrderStateMachine
@@ -38,15 +39,22 @@ from backend.core.models import (
     utc_now_ms,
 )
 from backend.evolution.champion_gate import ChampionChallengerGate
-from backend.evolution.experience_hub import UnifiedExperienceHub
-from backend.evolution.experience_integrity import entry_provenance, fingerprint
+from backend.evolution.experience_hub import UnifiedExperienceHub, new_paired_opportunities_after_watermark
+from backend.evolution.experience_integrity import (
+    STYLE_FEATURE_SCHEMA, build_style_features, entry_provenance, fingerprint, opportunity_id,
+)
 from backend.engine.exit_policy import NetTake, ProfitLock, evaluate, net_take, stage_stop
+from backend.engine.diagnostics import RejectionFunnel
 from backend.engine.exit_selector import ExitStyleSelector
 from backend.engine.filters import HTF_BUCKETS, ICHI_BUCKETS, SESSIONS, FilterLearner, decide
 from backend.engine.hitrun_stop import FixedHitRunPlan, plan_fixed_bracket
 from backend.evolution.meta_labeler import SharedReturnModel, predict_style_action, read_shared_research, shared_config_hash, validate_style_dataset
 from backend.evolution.backtester import CausalBacktester
-from backend.features.dataset import extract_meta_features
+from backend.evolution.walk_forward import (
+    build_rolling_wf_windows, filter_style_dataset_symbols, slice_style_dataset,
+    summarize_oos_predictions,
+)
+from backend.features.dataset import META_FEATURE_NAMES, extract_meta_features
 from backend.features.htf import alignment, htf_bias, session_of
 from backend.features import ichimoku
 from backend.features.daylevels import prev_day_range
@@ -91,18 +99,22 @@ PAPER_VERSION = "PAPER"  # Normal book (kept for journal compatibility)
 HITRUN_VERSION = "PAPER-FIXED-HITRUN"
 RAW_VERSION = "PAPER-RAW"
 RAW_HITRUN_VERSION = "PAPER-RAW-FIXED-HITRUN"
+SHARED_ML_VERSION = "PAPER-SHARED-ML"
 PAPER_BOOKS: dict[str, str] = {
     "normal": PAPER_VERSION,
     "hitrun": HITRUN_VERSION,
     "raw": RAW_VERSION,
     "raw_hitrun": RAW_HITRUN_VERSION,
+    "shared_ml": SHARED_ML_VERSION,
 }
 PAPER_LABELS: dict[str, str] = {
     "normal": "Normal",
     "hitrun": "Hit & Run",
     "raw": "Raw (Normal)",
     "raw_hitrun": "Raw (Hit & Run)",
+    "shared_ml": "Shared ML policy",
 }
+PAPER_BASELINE_BOOKS = frozenset({"normal", "hitrun", "raw", "raw_hitrun"})
 # Normal and Hit & Run open only what the supervisor + filters allowed.
 # Raw books ("raw" and "raw_hitrun") open every risk-approved setup (2x2 matrix).
 VETOED_BOOKS = ("normal", "hitrun")
@@ -188,6 +200,7 @@ class TradingOrchestrator:
         self.shared_preview_model: SharedReturnModel | None = None
         self.shared_preview_context: dict = {}
         self.shared_previews: dict[str, dict] = {}
+        self.shared_preview_plans: dict[str, dict[str, Any]] = {}
         self.shared_registry_error: str | None = None
         self.backtester = CausalBacktester()
         self.training_executor: ProcessPoolExecutor | None = None
@@ -207,6 +220,8 @@ class TradingOrchestrator:
         # "normal" = existing exits + profit lock, "hitrun" = take profit fast.
         self.exit_selector = ExitStyleSelector(min_samples=config.exits.adaptive_min_samples)
         self.filter_learner = FilterLearner(min_samples=config.filters.min_samples)
+        self.rejection_funnel = RejectionFunnel()
+        self.brain_market_state: dict[str, dict[str, Any]] = {}
         self.server_offset_sec = 0  # broker server time minus UTC (bar timestamps are server time)
         self.veto_stats: dict[str, dict[str, float]] = {}
         self.learned_costs: dict[str, dict[str, float]] = {}  # per symbol, from closed MT5 trades
@@ -222,6 +237,14 @@ class TradingOrchestrator:
         self._champion_lock = asyncio.Lock()
         self.last_research_audit: dict[str, Any] | None = None
         self.last_shared_evolution: dict[str, Any] | None = None
+        self.training_state: dict[str, Any] = {
+            "status": "IDLE", "dataset_watermark": 0, "model_version": None,
+            "last_successful_training_ms": None, "next_scheduled_training_ms": None,
+            "last_dataset_id": None,
+        }
+        self._paired_experience_cache: dict[str, Any] | None = None
+        self._paired_experience_cache_ms = 0
+        self._paired_experience_cache_lock = asyncio.Lock()
         self._warmup_triggered: bool = False
         self._bg_tasks: set[asyncio.Task] = set()
         self._last_eq_record_ms: int = 0
@@ -291,6 +314,7 @@ class TradingOrchestrator:
         await self._rebuild_exit_selector()
         self.veto_stats = await self.db.get_kv("veto_stats") or {}
         self.filter_learner.load(await self.db.get_kv("filter_stats"))
+        self.rejection_funnel.load(await self.db.get_kv("decision_funnel"))
         self.server_offset_sec = int(await self.db.get_kv("server_offset_sec") or 0)
         await self._learn_broker_costs()
         self.order_sm.import_tracking(await self.db.get_kv("mt5_tracking"))
@@ -302,7 +326,58 @@ class TradingOrchestrator:
 
         self.last_research_audit = await self.db.get_kv("last_research_audit")
         self.last_shared_evolution = await self.db.get_kv("last_shared_evolution")
+        self.training_state.update(await self.db.get_kv("shared_training_state") or {})
         await self._restore_shared_preview()
+        self.training_state["model_version"] = self.shared_model_status().get("model_version")
+        if self.training_state.get("status") == "RUNNING":
+            await self.persist_training_state(
+                status="INTERRUPTED", phase=None, last_error="PROCESS_RESTARTED",
+            )
+
+    async def persist_training_state(self, *, persist: bool = True, **updates) -> dict[str, Any]:
+        self.training_state.update(updates)
+        self.training_state["updated_at_ms"] = utc_now_ms()
+        if persist:
+            await self.db.set_kv("shared_training_state", self.training_state, self.training_state["updated_at_ms"])
+        return dict(self.training_state)
+
+    def training_status_view(self) -> dict[str, Any]:
+        return {
+            **self.training_state, "running": self.evolution_running,
+            "phase": self.training_phase, "model": self.shared_model_status(),
+            "scheduler_enabled": True,
+        }
+
+    async def _paired_experience_status(self) -> dict[str, Any]:
+        """Cache the validated pair audit so dashboard polling does not rescan the ledger each time."""
+        now_ms = utc_now_ms()
+        if self._paired_experience_cache is not None and now_ms - self._paired_experience_cache_ms < 15_000:
+            return dict(self._paired_experience_cache)
+        async with self._paired_experience_cache_lock:
+            now_ms = utc_now_ms()
+            if self._paired_experience_cache is not None and now_ms - self._paired_experience_cache_ms < 15_000:
+                return dict(self._paired_experience_cache)
+            cutoff = int(now_ms // 1000) + self.server_offset_sec
+            dataset = await self.experiences.paired_style_dataset(
+                cutoff=cutoff, reference_equity=self.config.paper.start_equity,
+            )
+            diagnostics = dataset["diagnostics"]
+            result = {
+                "collected_paper_rows": diagnostics["collected_rows"],
+                "eligible_style_rows": diagnostics["eligible_style_rows"],
+                "valid_paired_experiences": diagnostics["complete_pairs"],
+                "incomplete_pairs": diagnostics["incomplete_pairs"],
+                "duplicate_pairs": diagnostics["duplicate_pairs"],
+                "rejected": diagnostics["rejected"],
+                "composition_by_source": diagnostics["paired_by_source"],
+                "composition_by_symbol": diagnostics["paired_by_symbol"],
+                "feature_schema": dataset["feature_schema"],
+                "snapshot_cutoff_utc": cutoff,
+                "dataset_id": dataset["dataset_id"],
+            }
+            self._paired_experience_cache = result
+            self._paired_experience_cache_ms = now_ms
+            return dict(result)
 
     def apply_active_config(self, cfg: TradingConfig) -> None:
         self.config = cfg
@@ -515,6 +590,7 @@ class TradingOrchestrator:
                 if not buf or bar.timestamp > buf[-1].timestamp:
                     buf.append(bar)
                     await self._evaluate_symbol_on_bar_close(bar, now_sec)
+            await self.db.set_kv("decision_funnel", self.rejection_funnel.to_dict(), utc_now_ms())
 
         # 5b. Auto-train ML once startup backfill finishes streaming (or enough live bars accumulate)
         self._maybe_trigger_auto_warmup()
@@ -569,6 +645,8 @@ class TradingOrchestrator:
         t0 = time.perf_counter()
         sym = bar.symbol
         self.scans_count += 1
+        session = session_of(bar.timestamp + 60, self.server_offset_sec)
+        self.rejection_funnel.record(sym, "analyzed_bar", session=session)
         self._set_shared_preview(sym, "NO_SETUP_OR_MARKET_BLOCK")
         all_bars = list(self.bars.get(sym, ()))
         bar_list = all_bars[-SIGNAL_BARS:]
@@ -577,8 +655,17 @@ class TradingOrchestrator:
 
         assess = classify_regime(bar_list)
         if assess is None:
+            self.rejection_funnel.record(sym, "market_assessment_rejection", "REGIME_UNAVAILABLE", session=session)
+            self.brain_market_state[sym] = {
+                "regime": "UNAVAILABLE", "quant_setup": None, "risk_decision": "NOT_EVALUATED",
+                "filter_decision": "NOT_EVALUATED", "rejection_reason": "REGIME_UNAVAILABLE",
+                "decision_time_utc": bar.timestamp + 60 - self.server_offset_sec,
+            }
             return
         self.regimes[sym] = assess.regime
+        state = self.brain_market_state.setdefault(sym, {})
+        state.update({"regime": assess.regime.value, "quant_setup": None, "risk_decision": "PENDING",
+                      "filter_decision": "PENDING", "decision_time_utc": bar.timestamp + 60 - self.server_offset_sec})
         spec = self.specs.get(sym, DEFAULT_SPECS["XAUUSD"])
 
         # Shock bar detection
@@ -592,6 +679,11 @@ class TradingOrchestrator:
         spread_pts = tick.spread_points if tick else bar.spread_points
         verdict = self.shields.evaluate(sym, spread_pts)
         self.shield_status[sym] = verdict.reason_code
+        if not verdict.allowed:
+            self.rejection_funnel.record(sym, "market_shield_rejection", verdict.reason_code, session=session,
+                                         regime=assess.regime.value)
+            state["market_shield"] = verdict.reason_code
+            state["rejection_reason"] = verdict.reason_code
         if verdict.should_flatten and self.open_positions:
             await self.trigger_flatten_all("FRIDAY_CLOSE_FLATTEN")
             return
@@ -612,10 +704,20 @@ class TradingOrchestrator:
         except Exception:
             logging.getLogger(__name__).exception("Shared preview rejected invalid runtime input")
             self._set_shared_preview(sym, "PREVIEW_INPUT_FAILED")
+        ml_view = self.shared_previews.get(sym, {})
+        ml_action = ml_view.get("action", "no_trade")
+        ml_reason = ml_view.get("reason", "SHARED_MODEL_UNAVAILABLE")
+        self.rejection_funnel.record(sym, "shared_ml_decision", ml_reason if ml_action == "no_trade" else ml_action,
+                                     session=session, regime=assess.regime.value)
+        state["shared_ml"] = dict(ml_view)
+        await self._open_shared_ml_paper_if_eligible(sym, bar, spec, spread_pts)
 
         signals = self.suite.scan_all(sym, bar_list, assess.indicators, assess.regime, context=mkt)
 
         if not signals:
+            self.rejection_funnel.record(sym, "quant_setup_rejection", "NO_QUANT_SETUP", session=session,
+                                         regime=assess.regime.value)
+            state["rejection_reason"] = "NO_QUANT_SETUP"
             # Compute live hunting readiness from indicator alignment so Cockpit always shows active hunt progress
             adx_score = min(45, int(assess.indicators.adx14 * 1.4))
             self.readiness[sym] = max(18, min(79, adx_score))
@@ -625,32 +727,71 @@ class TradingOrchestrator:
             )
             return
 
+        for signal in signals:
+            self.rejection_funnel.record(sym, "quant_setup_candidate", signal.strategy_id, strategy=signal.strategy_id,
+                                         session=session, regime=assess.regime.value)
+
         # Deterministic confidence ranking; no stochastic exploration or learned strategy weights.
         best_sig = max(signals, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
+        self.rejection_funnel.record(sym, "deterministic_selection", "SELECTED_TOP_CONFIDENCE",
+                                     strategy=best_sig.strategy_id, session=session, regime=assess.regime.value)
+        for signal in signals:
+            if signal is not best_sig:
+                self.rejection_funnel.record(sym, "deterministic_selection", "LOWER_CONFIDENCE_NOT_SELECTED",
+                                             strategy=signal.strategy_id, session=session,
+                                             regime=assess.regime.value)
+        state.update({"quant_setup": {"strategy": best_sig.strategy_id, "side": best_sig.side.value,
+                                      "confidence": best_sig.confidence, "reason": best_sig.reason}})
         b_weight = 0.25  # neutral legacy journal field, not a learned weight
 
         # Quant-only paper comparison. No classifier inference or ML entry gate.
         spread_price = spread_pts * spec.point
         feat_vec = extract_meta_features(
-            best_sig, assess.indicators, spread_price, dl_pred, bar.timestamp, htf=htf, server_offset_sec=self.server_offset_sec,
-            structure=structure_context(bar_list, ichi_m15, prev_day),
+            best_sig, assess.indicators, spread_price, dl_pred, bar.timestamp + 60, htf=htf, server_offset_sec=self.server_offset_sec,
+            structure=structure_context(bar_list, ichi_m15, prev_day), bars=bar_list, point=spec.point,
         )
         side_sign = 1.0 if best_sig.side == Side.BUY else -1.0
         entry_ctx = {
+            "symbol": sym,
             "htf_m15": alignment(side_sign, htf[0]),
             "htf_h1": alignment(side_sign, htf[1]),
-            "session": session_of(bar.timestamp, self.server_offset_sec),
+            "session": session_of(bar.timestamp + 60, self.server_offset_sec),
             "ichi_m15": int(ichi_m15 * side_sign),
         }
         entry_features = feat_vec.tolist()
+        self.backtester.initial_equity = float(self.config.paper.start_equity)
+        if tick is None:
+            for style, stage in (("normal", "normal_infeasible"), ("hitrun", "fixed_hitrun_infeasible")):
+                self.rejection_funnel.record(sym, stage, "MISSING_QUOTE", strategy=best_sig.strategy_id,
+                                             session=session, regime=assess.regime.value)
+        else:
+            style_candidates, style_rejections = self.backtester.style_candidates_with_rejections(
+                best_sig, assess.indicators.atr14, entry_features, tick.bid, tick.ask,
+                tick.spread_points * spec.point, spec, self.config,
+                self.paper_costs(sym)["commission_per_lot"],
+                self.paper_costs(sym)["slippage_points"],
+            )
+            if style_candidates:
+                self.rejection_funnel.record(sym, "paired_style_candidate", "NORMAL_AND_FIXED_HITRUN_FEASIBLE",
+                                             strategy=best_sig.strategy_id, session=session,
+                                             regime=assess.regime.value)
+            for style, reason in style_rejections.items():
+                stage = "normal_infeasible" if style == "normal" else "fixed_hitrun_infeasible"
+                self.rejection_funnel.record(sym, stage, reason, strategy=best_sig.strategy_id,
+                                             session=session, regime=assess.regime.value)
         learning_context = entry_provenance(
-            self.config, self.gate.active_snapshot.version_id, bar.timestamp - self.server_offset_sec,
+            self.config, self.gate.active_snapshot.version_id, bar.timestamp + 60 - self.server_offset_sec,
             spec, environment="simulator" if self.config.app.trading_mode == TradingMode.SIMULATOR else
             ("mt5_demo" if self.account.is_demo else "mt5_real"))
         learning_context["model_components"] = {}
-        learning_context["feature_schema"] = "v3-quant-comparison-only"
-        # Historical journal probability slot is neutral, not a prediction.
-        ml_prob, dl_align = .5, 0.
+        learning_context["data_provenance"] = {
+            "source": "live_closed_m1", "decision_bar_timestamp": bar.timestamp,
+            "bar_window_hash": fingerprint([b.model_dump(mode="json") for b in bar_list[-64:]]),
+        }
+        learning_context["feature_schema"] = STYLE_FEATURE_SCHEMA
+        # Keep the legacy journal slot neutral for old records; it is not inference and never
+        # reaches risk sizing. The paired Shared ML return policy has its own model output.
+        legacy_ml_confidence, dl_align = .5, 0.
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.readiness[sym] = min(98, int(best_sig.confidence * 100))
 
@@ -661,12 +802,21 @@ class TradingOrchestrator:
             open_positions=self.open_positions,
             spec=spec,
             spread_points=spread_pts,
-            ml_probability=ml_prob,
+            ml_probability=None,
             bandit_weight=b_weight,
             now_ts=now_sec,
             commission_per_lot=self.paper_costs(sym)["commission_per_lot"],
         )
         if not risk_dec.approved:
+            stage = {
+                "SPREAD_ATR_GATE": "spread_atr_rejection",
+                "COST_TO_RISK_GATE": "cost_to_risk_rejection",
+            }.get(risk_dec.reason_code, "portfolio_risk_rejection")
+            self.rejection_funnel.record(sym, stage, risk_dec.reason_code, strategy=best_sig.strategy_id,
+                                         session=session, regime=assess.regime.value)
+            self.brain_market_state[sym]["risk_decision"] = risk_dec.reason_code
+            self.brain_market_state[sym]["risk_detail"] = risk_dec.detail
+            self.brain_market_state[sym]["rejection_reason"] = risk_dec.reason_code
             self.active_thought = f"{sym} {best_sig.strategy_id} blocked by Risk Guard ({risk_dec.reason_code})"
             await self._log_decision(
                 DecisionEvent(
@@ -680,16 +830,30 @@ class TradingOrchestrator:
                 )
             )
             return
+        self.rejection_funnel.record(sym, "risk_approved", "APPROVED", strategy=best_sig.strategy_id,
+                                     session=session, regime=assess.regime.value)
+        self.brain_market_state[sym]["risk_decision"] = "APPROVED"
 
         if self.config.paper.enabled:
             # Raw comparison retains all risk-approved setups before discretionary filters.
             await self._open_paper_position(
-                sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, spread_pts,
+                sym, best_sig, risk_dec, assess, spec, legacy_ml_confidence, dl_align, spread_pts,
                 books=RAW_BOOKS, veto="NONE", context=entry_ctx, entry_features=entry_features,
                 learning_context=learning_context,
             )
         block = self._entry_filter(entry_ctx, strategy_id=best_sig.strategy_id, regime=assess.regime.value)
         if block.code:
+            funnel_stage = ("htf_rejection" if block.code.startswith("HTF") else
+                            "session_rejection" if block.code.startswith("SESSION") else
+                            "ichimoku_rejection" if block.code.startswith("ICHIMOKU") else
+                            "filter_rejection")
+            self.rejection_funnel.record(sym, funnel_stage, block.code, strategy=best_sig.strategy_id,
+                                         session=session, regime=assess.regime.value)
+            self.rejection_funnel.record(sym, "filter_rejection", block.code, strategy=best_sig.strategy_id,
+                                         session=session, regime=assess.regime.value)
+            self.brain_market_state[sym]["filter_decision"] = block.code
+            self.brain_market_state[sym]["filter_detail"] = block.detail
+            self.brain_market_state[sym]["rejection_reason"] = block.code
             self.active_thought = f"{sym} {best_sig.strategy_id} {best_sig.side.value} filtered: {block.detail}"
             await self._log_decision(
                 DecisionEvent(symbol=sym, category="BLOCK", tag=block.code.replace("_", " "),
@@ -697,29 +861,91 @@ class TradingOrchestrator:
                               message=block.detail, latency_ms=lat_ms)
             )
             return
-        await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align,
+        self.brain_market_state[sym]["filter_decision"] = "ALLOWED"
+        self.brain_market_state[sym]["rejection_reason"] = None
+        await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, legacy_ml_confidence, dl_align,
                                    b_weight, spread_pts, lat_ms, entry_features=entry_features,
                                    learning_context=learning_context, comparison_only=True)
 
+    async def _open_shared_ml_paper_if_eligible(self, sym: str, bar: Bar, spec: SymbolSpec,
+                                                 spread_points: float) -> None:
+        """Record an independent paper portfolio outcome for a real Shared ML style decision."""
+        if not self.config.paper.enabled:
+            return
+        preview = self.shared_preview_view(sym)
+        plan_state = self.shared_preview_plans.get(sym)
+        if (preview.get("action") not in ("normal", "hitrun") or plan_state is None
+                or plan_state["decision_time_utc"] != bar.timestamp + 60 - self.server_offset_sec
+                or utc_now_ms() - plan_state["timestamp_ms"] > 120_000):
+            return
+        selected = plan_state["candidate"]
+        plan = selected["plan"]
+        sig = plan_state["signal"]
+        assess = plan_state["assessment"]
+        risk_dec = SimpleNamespace(volume=plan.volume, adjusted_sl=plan.sl, adjusted_tp=plan.tp)
+        model_version = str(plan_state["model_version"])
+        learning_context = entry_provenance(
+            self.config, model_version, plan_state["decision_time_utc"], spec, environment="paper",
+        )
+        learning_context["data_provenance"] = {
+            "source": "live_closed_m1", "decision_bar_timestamp": bar.timestamp,
+            "bar_window_hash": fingerprint([b.model_dump(mode="json") for b in list(self.bars.get(sym, ())) [-64:]]),
+        }
+        await self._open_paper_position(
+            sym, sig, risk_dec, assess, spec, 0.0, 0.0, spread_points,
+            books=("shared_ml",), context=plan_state["entry_context"],
+            entry_features=plan_state["base_features"], learning_context=learning_context,
+            style_overrides={"shared_ml": preview["action"]},
+            position_plans={"shared_ml": plan},
+        )
+
     def _set_shared_preview(self, sym: str, reason: str, **fields) -> None:
+        self.shared_preview_plans.pop(sym, None)
         self.shared_previews[sym] = {"action": "no_trade", "reason": reason, "scores": {},
                                     "timestamp_ms": utc_now_ms(), "execution_allowed": False, **fields}
 
     def shared_model_status(self) -> dict:
         model = self.shared_preview_model
-        return {"trained": model is not None and model.trained,
+        available = model is not None and model.trained
+        return {"trained": available,
                 "train_pairs": model.train_pairs if model is not None else 0,
                 "dataset_id": model.dataset_id if model is not None else None,
+                "model_version": self.shared_preview_context.get("artifact_id"),
+                "feature_schema": self.shared_preview_context.get("feature_schema"),
                 "registry_error": self.shared_registry_error,
-                "version": self.gate.active_snapshot.version_id,
+                "availability_reason": "AVAILABLE" if available else self.shared_model_unavailable_reason(),
                 "execution_allowed": False}
+
+    def shared_model_unavailable_reason(self) -> str:
+        if self.shared_preview_model is not None and self.shared_preview_model.trained:
+            return "AVAILABLE"
+        if self.shared_registry_error:
+            return self.shared_registry_error
+        if self.gate.active_challenger is not None:
+            return "CHALLENGER_AWAITING_REVIEW"
+        evolution = self.last_shared_evolution or {}
+        wfo = evolution.get("walk_forward", {})
+        if evolution.get("status") == "INSUFFICIENT_COVERAGE" or wfo.get("status") == "INSUFFICIENT_COVERAGE":
+            return "INSUFFICIENT_HISTORICAL_COVERAGE"
+        if wfo.get("status") == "RESEARCH_REJECTED":
+            return "WFO_RESEARCH_GATE_FAILED"
+        if wfo.get("status") == "INSUFFICIENT_EVIDENCE":
+            return "WFO_INSUFFICIENT_EVIDENCE"
+        research_status = evolution.get("status") or (self.last_research_audit or {}).get("shared_return", {}).get("status")
+        if research_status == "RESEARCH_REJECTED":
+            return "FINAL_HOLDOUT_GATE_FAILED"
+        if research_status == "INSUFFICIENT_EVIDENCE":
+            return "INSUFFICIENT_VALID_PAIRED_EXPERIENCES"
+        if research_status == "INSUFFICIENT_NEW_DATA":
+            return "INSUFFICIENT_NEW_VALID_PAIRED_EXPERIENCES"
+        return "NO_APPROVED_SHARED_MODEL"
 
     def shared_preview_view(self, sym: str) -> dict:
         context = self.shared_preview_context
         if self.shared_registry_error:
             return {"action": "no_trade", "reason": self.shared_registry_error, "scores": {}, "execution_allowed": False}
         if self.shared_preview_model is None or not self.shared_preview_model.trained:
-            return {"action": "no_trade", "reason": "SHARED_MODEL_UNAVAILABLE", "scores": {},
+            return {"action": "no_trade", "reason": self.shared_model_unavailable_reason(), "scores": {},
                     "execution_allowed": False}
         if context.get("config_hash") != shared_config_hash(self.config.model_dump(mode="json")):
             return {"action": "no_trade", "reason": "CONFIG_CHANGED", "scores": {}, "execution_allowed": False}
@@ -738,7 +964,7 @@ class TradingOrchestrator:
         def reject(reason):
             self._set_shared_preview(sym, reason)
         if model is None or not model.trained:
-            return reject("SHARED_MODEL_UNAVAILABLE")
+            return reject(self.shared_model_unavailable_reason())
         if ctx.get("config_hash") != shared_config_hash(self.config.model_dump(mode="json")):
             return reject("CONFIG_CHANGED")
         if ctx.get("specs", {}).get(sym) != spec.model_dump(mode="json"):
@@ -767,8 +993,7 @@ class TradingOrchestrator:
         if costs["slippage_source"] != "default" and not math.isclose(costs["slippage_points"], slip, abs_tol=1e-9):
             return reject("BROKER_COST_CHANGED")
         bt = self.backtester
-        if bt.initial_equity != ctx["reference_equity"]:
-            return reject("REFERENCE_EQUITY_CHANGED")
+        bt.initial_equity = float(ctx["reference_equity"])
         i = len(bars) - 1
         setup = bt._scan_setup(sym, bars, i, self.config, spec, self.suite,
                                {i: htf[0]}, {i: htf[1]}, {i: ichi}, {i: prev_day})
@@ -778,14 +1003,14 @@ class TradingOrchestrator:
         if abs((tick.ask - tick.bid) - spread) > spec.point:
             return reject("SPREAD_CHANGED")
         verdict = self.risk.evaluate_entry(signal=sig, account=self.account, open_positions=self.open_positions,
-            spec=spec, spread_points=tick.spread_points, ml_probability=.5, bandit_weight=.25,
+            spec=spec, spread_points=tick.spread_points, ml_probability=None, bandit_weight=.25,
             now_ts=now_sec, commission_per_lot=comm)
         if not verdict.approved:
             return reject(verdict.reason_code)
         sign = 1.0 if sig.side == Side.BUY else -1.0
         filt = self._entry_filter({"htf_m15": alignment(sign, htf[0]), "htf_h1": alignment(sign, htf[1]),
                                    "session": session_of(bars[-1].timestamp, self.server_offset_sec),
-                                   "ichi_m15": int(ichi * sign)},
+                                   "ichi_m15": int(ichi * sign), "symbol": sym},
                                   strategy_id=sig.strategy_id, regime=assess.regime.value)
         if filt.code:
             return reject(filt.code)
@@ -797,18 +1022,31 @@ class TradingOrchestrator:
             return reject("ACTUAL_ACCOUNT_RISK_CAP")
         result = predict_style_action(model, candidates)
         self._set_shared_preview(sym, result["reason"], action=result["action"], scores=result["scores"],
+                                 model_version=ctx.get("artifact_id") or model.dataset_id,
                                  model_dataset_id=model.dataset_id, strategy_id=sig.strategy_id,
                                  side=sig.side.value, decision_time_utc=decision, reference_equity=bt.initial_equity)
+        if result["action"] in ("normal", "hitrun"):
+            selected = next(candidate for candidate in candidates if candidate["style"] == result["action"])
+            self.shared_preview_plans[sym] = {
+                "decision_time_utc": decision, "signal": sig, "assessment": assess,
+                "candidate": selected, "base_features": base.tolist(), "spread": spread,
+                "model_version": ctx.get("artifact_id") or model.dataset_id,
+                "timestamp_ms": self.shared_previews[sym]["timestamp_ms"],
+                "entry_context": {"symbol": sym, "htf_m15": alignment(sign, htf[0]),
+                                  "htf_h1": alignment(sign, htf[1]),
+                                  "session": session_of(bars[-1].timestamp + 60, self.server_offset_sec),
+                                  "ichi_m15": int(ichi * sign)},
+            }
 
     async def _finalize_entry(
         self, sym: str, best_sig: Any, risk_dec: Any, assess: Any, spec: SymbolSpec,
-        ml_prob: float, dl_align: float, b_weight: float, spread_pts: float, lat_ms: float, note: str = "",
+        legacy_ml_confidence: float, dl_align: float, b_weight: float, spread_pts: float, lat_ms: float, note: str = "",
         *, entry_features: list[float] | None = None, learning_context: dict | None = None,
         comparison_only: bool = False,
     ) -> None:
         tick = self.ticks.get(sym)
         if self.config.paper.enabled:
-            await self._open_paper_position(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, spread_pts, books=VETOED_BOOKS, entry_features=entry_features, learning_context=learning_context)
+            await self._open_paper_position(sym, best_sig, risk_dec, assess, spec, legacy_ml_confidence, dl_align, spread_pts, books=VETOED_BOOKS, entry_features=entry_features, learning_context=learning_context)
         # The automatic scanner is comparison-only until the joint policy passes portfolio validation.
         if comparison_only:
             return
@@ -821,7 +1059,7 @@ class TradingOrchestrator:
                     tag="SHADOW ONLY",
                     strategy_id=best_sig.strategy_id,
                     side=best_sig.side.value,
-                    message=f"Paper trade {best_sig.side.value} {risk_dec.volume} lot (ML {ml_prob:.0%}) — no MT5 order in SHADOW_ONLY{note}",
+                    message=f"Paper quant comparison: {best_sig.side.value} {risk_dec.volume} lot — no MT5 order in SHADOW_ONLY{note}",
                     latency_ms=lat_ms,
                 )
             )
@@ -862,7 +1100,7 @@ class TradingOrchestrator:
             cmd,
             strategy_id=best_sig.strategy_id,
             regime=assess.regime,
-            ml_confidence=ml_prob,
+            ml_confidence=legacy_ml_confidence,
             dl_confidence=dl_align,
             bandit_weight=b_weight,
             spread_at_entry=spread_pts,
@@ -873,8 +1111,7 @@ class TradingOrchestrator:
         )
         if queued:
             self.active_thought = (
-                f"FIRING {sym} {best_sig.side.value} {volume} lot via {best_sig.strategy_id} "
-                f"(ML {ml_prob:.0%})"
+                f"FIRING {sym} {best_sig.side.value} {volume} lot via {best_sig.strategy_id}"
             )
             await self._log_decision(
                 DecisionEvent(
@@ -883,7 +1120,7 @@ class TradingOrchestrator:
                     tag="ORDER SENT",
                     strategy_id=best_sig.strategy_id,
                     side=best_sig.side.value,
-                    message=f"{best_sig.side.value} {volume} lot | ML {ml_prob:.0%} • {best_sig.reason}{note}",
+                    message=f"{best_sig.side.value} {volume} lot | {best_sig.reason}{note}",
                     latency_ms=lat_ms,
                 )
             )
@@ -915,30 +1152,101 @@ class TradingOrchestrator:
         ml_prob: float, dl_align: float, spread_pts: float,
         books: tuple[str, ...] = VETOED_BOOKS, veto: str = "", context: dict[str, Any] | None = None,
         *, entry_features: list[float] | None = None, learning_context: dict | None = None,
+        style_overrides: dict[str, str] | None = None,
+        position_plans: dict[str, FixedHitRunPlan] | None = None,
     ) -> None:
         """Fill a trade virtually at bid/ask in the given paper books (one position per symbol)."""
         ctx = context or {}
         tick = self.ticks.get(sym)
-        if tick is None or risk_dec.volume <= 0:
+        if tick is None:
+            for name in books:
+                style = "hitrun" if name in HITRUN_BOOK_NAMES else "normal"
+                self.rejection_funnel.record(sym, f"{style}_infeasible", "MISSING_QUOTE",
+                                             strategy=sig.strategy_id, session=ctx.get("session", ""),
+                                             regime=getattr(getattr(assess, "regime", None), "value", ""), book=name)
+            return
+        if risk_dec.volume <= 0:
+            for name in books:
+                style = "hitrun" if name in HITRUN_BOOK_NAMES else "normal"
+                self.rejection_funnel.record(sym, f"{style}_infeasible", "NONPOSITIVE_VOLUME",
+                                             strategy=sig.strategy_id, session=ctx.get("session", ""),
+                                             regime=getattr(getattr(assess, "regime", None), "value", ""), book=name)
             return
         slip = self.paper_costs(sym)["slippage_points"] * spec.point
         entry = (tick.ask + slip) if sig.side == Side.BUY else (tick.bid - slip)
         sl, tp = risk_dec.adjusted_sl, risk_dec.adjusted_tp
         spread_px = max(tick.ask - tick.bid, 0.0)
         opened = False
+        opened_at = int(utc_now_ms() // 1000)
         for name in books:
             book = self.paper_books[name]
             if sym in book.positions:
+                self.rejection_funnel.record(sym, "paper_exposure_rejection", "SYMBOL_ALREADY_OPEN",
+                                             strategy=sig.strategy_id, session=ctx.get("session", ""),
+                                             regime=getattr(getattr(assess, "regime", None), "value", ""), book=name)
                 continue
+            style = (style_overrides or {}).get(name, "hitrun" if name in HITRUN_BOOK_NAMES else "normal")
+            execution_plan = (position_plans or {}).get(name)
             p_entry, p_sl, p_tp, p_vol, p_risk = entry, sl, tp, risk_dec.volume, max(abs(entry - sl), spec.point)
             policy = dict(learning_context or {})
-            if name in HITRUN_BOOK_NAMES:
+            if execution_plan is not None:
+                p_entry, p_sl, p_tp = execution_plan.entry, execution_plan.sl, execution_plan.tp
+                p_vol, p_risk = execution_plan.volume, execution_plan.risk_dist
+            elif style == "hitrun":
                 plan = self._hitrun_plan(sym, sig.side, tick, spec, risk_dec, book.equity, paper=True)
                 if plan is None:
+                    self.rejection_funnel.record(sym, "hitrun_infeasible", "FIXED_BRACKET_INVALID",
+                                                 strategy=sig.strategy_id, session=ctx.get("session", ""),
+                                                 regime=getattr(getattr(assess, "regime", None), "value", ""), book=name)
                     continue
                 p_entry, p_sl, p_tp, p_vol, p_risk = plan.entry, plan.sl, plan.tp, plan.volume, plan.risk_dist
+                execution_plan = plan
+            if style == "hitrun":
                 policy["feature_schema"] = "fixed-hitrun-pending-shared-ml"
                 policy["entry_execution"] = {"exit_style": "hitrun", "volume": p_vol, "sl": p_sl, "tp": p_tp}
+            commission_per_lot = self.paper_costs(sym)["commission_per_lot"]
+            slippage_points = self.paper_costs(sym)["slippage_points"]
+            planned_loss = (execution_plan.estimated_loss if execution_plan is not None else
+                            (p_risk / spec.tick_size * spec.tick_value +
+                             slippage_points * spec.point / spec.tick_size * spec.tick_value +
+                             commission_per_lot) * p_vol)
+            friction = ((spread_px + 2 * slippage_points * spec.point) / spec.tick_size * spec.tick_value +
+                        commission_per_lot) * p_vol
+            atr = max(float(getattr(getattr(assess, "indicators", None), "atr14", 0.0)), spec.tick_size)
+            reference_equity = max(float(self.config.paper.start_equity), 1.0)
+            style_features: list[float] = []
+            if (entry_features is not None and len(entry_features) == len(META_FEATURE_NAMES)
+                    and spec.tick_size > 0 and math.isfinite(planned_loss) and planned_loss > 0):
+                style_features = build_style_features(
+                    entry_features, style=style, planned_sl_atr=p_risk / atr,
+                    planned_tp_atr=abs(p_tp - p_entry) / atr, planned_loss=planned_loss,
+                    reference_equity=reference_equity, friction_to_loss=friction / planned_loss,
+                )
+            else:
+                policy["feature_schema"] = "paper_entry_snapshot_unavailable"
+            decision_time = int(policy.get("decision_time_utc", opened_at))
+            oid = opportunity_id(sym, sig.strategy_id, sig.side.value, decision_time)
+            if style_features:
+                policy["feature_schema"] = STYLE_FEATURE_SCHEMA
+                policy["shared_style_experience"] = {
+                    "opportunity_id": oid, "symbol": sym, "strategy_id": sig.strategy_id,
+                    "side": sig.side.value, "regime": getattr(getattr(assess, "regime", None), "value", "UNKNOWN"),
+                    "feature_schema": STYLE_FEATURE_SCHEMA, "features": style_features,
+                    "decision_time_utc": decision_time, "open_time_utc": opened_at,
+                    "broker_specifications": spec.model_dump(mode="json"), "entry_price": p_entry,
+                    "planned_loss": planned_loss, "style": style, "sl": p_sl, "tp": p_tp,
+                    "volume": p_vol,
+                    "estimated_costs": {"spread_points": spread_pts, "commission": commission_per_lot * p_vol,
+                                        "slippage_points": slippage_points},
+                    "model_version": policy.get("model_version") or self.shared_model_status().get("model_version")
+                                     or "NO_VALID_SHARED_MODEL",
+                    "config_hash": policy.get("config_hash", "unknown"),
+                    "data_provenance": policy.get("data_provenance", {"source": "paper_closed_m1"}),
+                    "attribution": ("paper_raw_execution" if name in RAW_BOOKS else
+                                    "paper_shared_ml_execution" if name == "shared_ml" else
+                                    "paper_filtered_execution"),
+                    "book": name,
+                }
             book.positions[sym] = ShadowPosition(
                 symbol=sym,
                 strategy_id=sig.strategy_id,
@@ -948,12 +1256,12 @@ class TradingOrchestrator:
                 sl=p_sl,
                 tp=p_tp,
                 risk_dist=p_risk,
-                open_time=int(utc_now_ms() // 1000),
+                open_time=opened_at,
                 ml_conf=ml_prob,
                 dl_conf=dl_align,
                 spread_pts=spread_pts,
                 version_id=PAPER_BOOKS[name],
-                entry_features=list(entry_features or []),
+                entry_features=style_features,
                 learning_context={**policy, "environment": "simulator" if self.config.app.trading_mode == TradingMode.SIMULATOR else "paper", "policy_book": name},
                 volume=p_vol,
                 veto=veto if name == "raw" else "",
@@ -962,9 +1270,12 @@ class TradingOrchestrator:
                 htf_h1=int(ctx.get("htf_h1", 0)),
                 session=str(ctx.get("session", "")),
                 ichi_m15=int(ctx.get("ichi_m15", 0)),
-                tp_stages=self._stages_inside(sig, entry, tp) if name not in HITRUN_BOOK_NAMES else [],
+                tp_stages=self._stages_inside(sig, p_entry, p_tp) if style != "hitrun" else [],
             )
             opened = True
+            self.rejection_funnel.record(sym, "actual_paper_entry", "OPENED",
+                                         strategy=sig.strategy_id, session=ctx.get("session", ""),
+                                         regime=getattr(getattr(assess, "regime", None), "value", ""), book=name)
         if opened:
             await self._save_paper()
 
@@ -986,6 +1297,8 @@ class TradingOrchestrator:
         """Re-learn the exit-style comparison from every closed paper trade in the journal."""
         self.exit_selector = ExitStyleSelector(min_samples=self.config.exits.adaptive_min_samples)
         for name, version in PAPER_BOOKS.items():
+            if name not in PAPER_BASELINE_BOOKS:
+                continue
             trades = await self.db.list_trades(limit=20000, version_id=version)
             for t in sorted(trades, key=lambda t: t.close_time):
                 self.exit_selector.record(name, t.symbol, t.regime.value, t.pnl_r)
@@ -1050,6 +1363,13 @@ class TradingOrchestrator:
         slip = self.paper_costs(p.symbol)["slippage_points"] * (spec.point if spec else 0.0)
         return px - slip if p.side == Side.BUY else px + slip
 
+    @staticmethod
+    def _paper_exit_style(name: str, p: ShadowPosition) -> str:
+        if name == "shared_ml":
+            style = p.learning_context.get("shared_style_experience", {}).get("style")
+            return style if style in ("normal", "hitrun") else "normal"
+        return "hitrun" if name in HITRUN_BOOK_NAMES else "normal"
+
     def _hitrun_plan(self, sym: str, side: Side, tick: TickSnapshot | None, spec: SymbolSpec,
                      risk_dec: Any, equity: float, *, paper: bool = False) -> FixedHitRunPlan | None:
         if tick is None or risk_dec.volume < spec.volume_min or equity <= 0:
@@ -1110,14 +1430,15 @@ class TradingOrchestrator:
             comm_px = self._commission_price(p.symbol, spec)
             spread_money = (spread_px / spec.tick_size * spec.tick_value * p.volume) if (spec and spec.tick_size > 0) else 0.0
             close_reason = ""
-            if name in HITRUN_BOOK_NAMES:
+            exit_style = self._paper_exit_style(name, p)
+            if exit_style == "hitrun":
                 action, new_sl = "HOLD", p.sl
             else:
                 action, new_sl = evaluate(
                     self._exit_policy(), side=p.side, entry=p.entry_price, risk=p.risk_dist,
                     price=px, peak_r=p.mfe_r, sl=p.sl, spread_px=spread_px, commission_px=comm_px,
                 )
-            if name not in HITRUN_BOOK_NAMES and p.tp_stages:
+            if exit_style == "normal" and p.tp_stages:
                 peak_px = p.entry_price + p.mfe_r * p.risk_dist if p.side == Side.BUY else p.entry_price - p.mfe_r * p.risk_dist
                 staged = stage_stop(side=p.side, entry=p.entry_price, stages=p.tp_stages, peak_price=peak_px,
                                     sl=new_sl if action == "MOVE_SL" else p.sl, cost_px=spread_px + comm_px)
@@ -1128,12 +1449,12 @@ class TradingOrchestrator:
                 changed = True
             hit_sl = p.sl > 0 and ((p.side == Side.BUY and px <= p.sl) or (p.side == Side.SELL and px >= p.sl))
             hit_tp = p.tp > 0 and ((p.side == Side.BUY and px >= p.tp) or (p.side == Side.SELL and px <= p.tp))
-            timed_out = name not in HITRUN_BOOK_NAMES and now_sec - p.open_time >= self.config.paper.max_hold_min * 60
+            timed_out = exit_style == "normal" and now_sec - p.open_time >= self.config.paper.max_hold_min * 60
             if not (action == "CLOSE" or hit_sl or hit_tp or timed_out):
                 continue
             # All paper books pay the same round-trip commission so every comparison is fair (including Net R).
             exit_px = self._paper_exit_px(p, px)
-            if name in HITRUN_BOOK_NAMES and hit_tp and not hit_sl:
+            if exit_style == "hitrun" and hit_tp and not hit_sl:
                 exit_px = min(exit_px, p.tp) if p.side == Side.BUY else max(exit_px, p.tp)
             pnl = round(self._paper_money(p, exit_px) - self._net_take(p.symbol).commission_per_lot * p.volume, 2)
             exit_r = ((exit_px - p.entry_price) if p.side == Side.BUY else (p.entry_price - exit_px)) / max(p.risk_dist, 1e-12)
@@ -1169,8 +1490,20 @@ class TradingOrchestrator:
                 dl_confidence=p.dl_conf,
                 exit_reason=reason,
             )
-            trade.learning_context = p.learning_context
+            trade.learning_context = dict(p.learning_context)
+            style_snapshot = trade.learning_context.get("shared_style_experience", {})
+            if style_snapshot.get("feature_schema") == STYLE_FEATURE_SCHEMA:
+                planned_loss = float(style_snapshot.get("planned_loss", 0.0) or 0.0)
+                trade.learning_context["actual_close"] = {
+                    "close_time_utc": int(now_sec), "realized_net_money": float(pnl),
+                    "realized_net_r": float(pnl / planned_loss) if planned_loss > 0 else None,
+                    "commission": round(self._net_take(p.symbol).commission_per_lot * p.volume, 2),
+                    "spread_points": float(tk.spread_points),
+                    "slippage_points": float(self.paper_costs(p.symbol)["slippage_points"]),
+                    "mfe_r": float(p.mfe_r), "mae_r": float(p.mae_r), "exit_reason": reason,
+                }
             await self.experiences.record(trade, source="PAPER", book=name, features=p.entry_features, journal=True)
+            self._paired_experience_cache_ms = 0
             changed = True
             book.positions.pop(tk.symbol, None)
             book.equity = round(book.equity + pnl, 2)
@@ -1195,7 +1528,7 @@ class TradingOrchestrator:
         """Online learning from a closed "No Veto" trade. The labels are market results only;
         the historical veto metadata is never a training target (it is only counted for the scoreboard)."""
         if p.session:
-            self.filter_learner.record(p.htf_m15, p.htf_h1, p.session, r, ichi=p.ichi_m15)
+            self.filter_learner.record(p.htf_m15, p.htf_h1, p.session, r, ichi=p.ichi_m15, symbol=p.symbol)
             await self.db.set_kv("filter_stats", self.filter_learner.to_dict(), utc_now_ms())
         key = p.veto if p.veto in VETO_KEYS else "NONE"
         st = self.veto_stats.setdefault(key, {"n": 0, "wins": 0, "sum_r": 0.0, "sum_money": 0.0})
@@ -1217,6 +1550,7 @@ class TradingOrchestrator:
             strategy_id=strategy_id, regime=regime,
             trend_strategies_require_htf=f.trend_strategies_require_htf,
             block_breakout_in_ranging=f.block_breakout_in_ranging,
+            symbol=ctx.get("symbol"),
         )
 
     def _maybe_trigger_auto_warmup(self) -> None:
@@ -1307,6 +1641,17 @@ class TradingOrchestrator:
             "htf": {tf: self.filter_learner.table(f"htf:{tf}", HTF_BUCKETS) for tf in ("M15", "H1", "BOTH")},
             "session": self.filter_learner.table("session", SESSIONS),
             "ichimoku": self.filter_learner.table(f"ichi:{f.ichimoku_threshold}", ICHI_BUCKETS),
+            "markets": {
+                symbol: {
+                    "htf": {tf: self.filter_learner.table(f"htf:{tf}", HTF_BUCKETS, symbol=symbol)
+                            for tf in ("M15", "H1", "BOTH")},
+                    "session": self.filter_learner.table("session", SESSIONS, symbol=symbol),
+                    "ichimoku": self.filter_learner.table(f"ichi:{f.ichimoku_threshold}", ICHI_BUCKETS, symbol=symbol),
+                    "fallback": "AUTO_FILTERS_ABSTAIN_UNTIL_MARKET_SAMPLE",
+                }
+                for symbol in self.config.instruments.symbols
+            },
+            "decision_funnel": self.rejection_funnel.view(),
             "server_offset_sec": self.server_offset_sec,
         }
 
@@ -1508,11 +1853,13 @@ class TradingOrchestrator:
             await self._save_arena()
 
     async def _training_bars(self, limit: int | None = None) -> dict[str, list[Bar]]:
-        """Several days of M1 bars per symbol from the database (falls back to the live buffer)."""
-        if limit is None:
-            limit = max(600, self.config.evolution.train_window_bars)
-        out: dict[str, list[Bar]] = {}
+        """Load all locally available M1 history, bounded below by the WFO calendar requirement."""
         coverage = await self.db.get_bar_coverage("M1")
+        wfo_min_bars = (60 + 7 + 7) * 1440
+        available_bars = max((int(row["bars"] or 0) for row in coverage), default=0)
+        limit = max(600, self.config.evolution.train_window_bars, wfo_min_bars,
+                    available_bars, int(limit or 0))
+        out: dict[str, list[Bar]] = {}
         symbols = dict.fromkeys([*self.bars, *(str(row["symbol"]) for row in coverage)])
         for sym in symbols:
             buf = self.bars.get(sym, ())
@@ -1540,116 +1887,299 @@ class TradingOrchestrator:
 
     async def run_evolution_cycle(
         self, *, window_bars: int | None = None, research: bool = False, dry_run: bool = False,
-        persist_audit: bool = True,
+        persist_audit: bool = True, scheduled: bool = False,
     ) -> dict[str, Any]:
-        """All training triggers use the paired Shared ML pipeline."""
+        """Run rolling paired Shared ML research from a fixed bar/experience snapshot."""
         if self.evolution_running:
             return {"status": "already_running", "message": "Training or evolution cycle already in progress"}
-        if self.gate.active_challenger is not None and not research:
-            return {"status": "candidate_in_review", "challenger": self.gate.active_challenger.model_dump(mode="json")}
         self.evolution_running = True
         self.training_phase = "loading_bars"
+        started_ms = utc_now_ms()
         try:
-            limit = max(300 if research else 600, window_bars or self.config.evolution.train_window_bars)
-            bars_map = await self._training_bars(limit)
-            if not bars_map:
-                return {"status": "insufficient_bars", "message": "Need at least 120 closed M1 bars per symbol"}
-
+            await self.persist_training_state(persist=not dry_run, status="RUNNING", phase=self.training_phase,
+                                              last_attempt_ms=started_ms, last_error=None)
+            bars_map = await self._training_bars(window_bars)
             config = self.config.model_copy(deep=True)
-            specs = {symbol: spec.model_copy(deep=True) for symbol, spec in self.specs.items()}
+            bars_map = {symbol: bars for symbol, bars in bars_map.items() if symbol in self.specs}
+            specs = {symbol: self.specs[symbol].model_copy(deep=True) for symbol in bars_map}
             config_hash = shared_config_hash(config.model_dump(mode="json"))
             spec_hash = fingerprint({symbol: spec.model_dump(mode="json") for symbol, spec in specs.items()})
             champion_version = self.gate.active_snapshot.version_id
             offset = self.server_offset_sec
-            self.backtester.server_offset_sec = offset
-            cutoff = self.backtester.train_cutoff(bars_map) - offset
-            paired_summary = None
-            shared_report = None
-            preview_candidate = None
-            self.training_phase = "paired_replay"
+            research_backtester = deepcopy(self.backtester)
+            research_backtester.initial_equity = float(config.paper.start_equity)
+            research_backtester.server_offset_sec = offset
+            embargo_minutes = max(12, int(config.paper.max_hold_min))
+            walk_forward = await asyncio.to_thread(
+                build_rolling_wf_windows, bars_map, server_offset_sec=offset, embargo_minutes=embargo_minutes,
+            )
+            if walk_forward["status"] != "READY":
+                result = {"status": "INSUFFICIENT_COVERAGE", "walk_forward": walk_forward,
+                          "training_bars": {symbol: len(bars) for symbol, bars in bars_map.items()},
+                          "message": (f"Rolling Walk-Forward requires about {walk_forward['required_days_approx']} calendar days "
+                                      "of eligible M1 coverage; no model fit was attempted.")}
+                self.last_shared_evolution = {"status": result["status"], "walk_forward": walk_forward,
+                                              "training_bars": result["training_bars"],
+                                              "updated_at_ms": utc_now_ms(), "activation_allowed": False}
+                if not dry_run:
+                    await self.db.set_kv("last_shared_evolution", self.last_shared_evolution, utc_now_ms())
+                if research:
+                    coverage = []
+                    for symbol, details in sorted(walk_forward["coverage"].items()):
+                        exclusion = walk_forward["excluded_symbols"].get(symbol, {})
+                        coverage.append({
+                            "symbol": symbol,
+                            "bars": int(details["bars"]),
+                            "from_utc": datetime.fromtimestamp(details["start_utc"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                            "to_utc": datetime.fromtimestamp(details["end_utc"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                            "duration_days": round((details["end_utc"] - details["start_utc"]) / 86400, 2),
+                            "data_quality": walk_forward["data_quality"].get(symbol, {}),
+                            "eligible": symbol in walk_forward["eligible_symbols"],
+                            "exclusion_reason": exclusion.get("reason"),
+                        })
+                    warnings = [result["message"], "No model fit or outcome label was created."]
+                    if not coverage:
+                        warnings.insert(0, "No historical M1 coverage is available for the configured markets.")
+                    audit = {
+                        "kind": "SHARED_RETURN_V3", "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                        "status": result["status"], "dry_run": dry_run,
+                        "mode_label": "DRY RUN" if dry_run else "RESEARCH ONLY",
+                        "walk_forward": walk_forward, "coverage": coverage,
+                        "warnings": warnings,
+                        "markdown_report": "# Shared ML: Training & OOS Audit\n\n"
+                            + f"- Status: {result['status']}\n"
+                            + f"- Walk-forward folds: {len(walk_forward['folds'])}; eligible markets: "
+                              f"{', '.join(walk_forward['eligible_symbols']) or 'none'}\n"
+                            + "- Model fitting: not attempted\n\n"
+                            + "- Execution authority: No broker or Champion authority\n\n"
+                            + "## Data Coverage\n\n"
+                            + ("\n".join(
+                                f"- {row['symbol']}: {row['bars']} M1 bars, {row['duration_days']} days, "
+                                f"{row['from_utc']} to {row['to_utc']}; "
+                                f"{row['exclusion_reason'] or 'eligible'}"
+                                for row in coverage
+                            ) or "- No historical M1 bars are available.\n")
+                            + "\n## Paired Normal / Fixed Hit & Run dataset\n\n"
+                            + "Not evaluated because the historical coverage gate failed; no missing outcomes were filled.\n\n"
+                            + "## Validation warnings\n\n"
+                            + "\n".join(f"- {warning}" for warning in warnings) + "\n",
+                    }
+                    self.last_research_audit = audit
+                    result["audit"] = audit
+                    if persist_audit and not dry_run:
+                        await self.db.set_kv("last_research_audit", audit, utc_now_ms())
+                await self.persist_training_state(persist=not dry_run, status=result["status"], phase=None,
+                                                 last_result=result)
+                return result
+
+            eligible = set(walk_forward["eligible_symbols"])
+            bars_map = {symbol: bars for symbol, bars in bars_map.items() if symbol in eligible}
+            specs = {symbol: specs[symbol] for symbol in eligible}
+            common_end = int(walk_forward["common_end_utc"])
+            cutoff = int(walk_forward["final_holdout"]["train_cutoff_utc"])
+            self.training_phase = "loading_experiences"
+            await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
+            paper_full = await self.experiences.paired_style_dataset(
+                cutoff=common_end, reference_equity=config.paper.start_equity,
+            )
+            paper_full = await asyncio.to_thread(filter_style_dataset_symbols, paper_full, eligible)
+            if scheduled:
+                watermark = int(self.training_state.get("dataset_watermark", 0) or 0)
+                watermark_opportunities = set(self.training_state.get("dataset_watermark_opportunities", []))
+                new_pairs = new_paired_opportunities_after_watermark(
+                    paper_full["rows"], watermark, watermark_opportunities,
+                )
+                minimum_new = max(1, int(config.evolution.min_new_paired_experiences))
+                if len(new_pairs) < minimum_new:
+                    result = {"status": "INSUFFICIENT_NEW_DATA", "new_valid_paired_experiences": len(new_pairs),
+                              "minimum_new_paired_experiences": minimum_new,
+                              "dataset_watermark": watermark, "paper_experiences": paper_full["diagnostics"]}
+                    await self.persist_training_state(persist=not dry_run, status=result["status"], phase=None,
+                                                     last_result=result)
+                    return result
+
+            self.training_phase = "historical_paired_replay"
+            await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
+            historical_full = await self._training_compute(
+                research_backtester.collect_style_pairs, bars_map, config,
+                specs, cutoff_utc=common_end,
+            )
+            from backend.evolution.meta_labeler import (
+                collect_oos_predictions, merge_style_training_sources, train_shared_return,
+            )
+            from backend.evolution.portfolio import run_portfolio
+
+            async def partition(start_utc: int, cutoff_utc: int) -> dict:
+                historical = await self._training_compute(
+                    slice_style_dataset, historical_full, start_utc=start_utc, cutoff_utc=cutoff_utc,
+                )
+                paper = await self._training_compute(
+                    slice_style_dataset, paper_full, start_utc=start_utc, cutoff_utc=cutoff_utc,
+                )
+                return await self._training_compute(
+                    merge_style_training_sources, historical, paper,
+                    source_weights=config.experiences.source_weights,
+                    half_life_days=config.evolution.recency_half_life_days,
+                )
+
             paired = await self._training_compute(
-                self.backtester.collect_style_pairs, bars_map, config,
-                specs, cutoff_utc=cutoff,
+                merge_style_training_sources, historical_full, paper_full,
+                source_weights=config.experiences.source_weights,
+                half_life_days=config.evolution.recency_half_life_days,
             )
             if not dry_run:
                 await self.db.save_learning_dataset(paired)
             paired_summary = {
                 "dataset_id": paired["dataset_id"], "feature_schema": paired["feature_schema"],
-                "cutoff": cutoff, "persisted": not dry_run, **paired["diagnostics"],
-                "status": "RESEARCH_ONLY",
+                "cutoff": common_end, "persisted": not dry_run, **paired["diagnostics"],
+                "paper_experiences": paper_full["diagnostics"], "status": "RESEARCH_ONLY",
             }
-            # Global chronological boundaries come from bars, never selected outcomes.
-            validation_end = self.backtester.train_cutoff(bars_map, train_ratio=.825) - offset
-            gate_end = min(bars[-1].timestamp + 61 - offset for bars in bars_map.values())
-            embargo = 12 * 60
-            if cutoff + embargo < validation_end and validation_end + embargo < gate_end:
-                validation = await self._training_compute(
-                    self.backtester.collect_style_pairs, bars_map, config,
-                    specs, start_utc=cutoff + embargo, cutoff_utc=validation_end,
+
+            fold_results = []
+            oos_predictions = []
+            model_schedule = []
+            self.training_phase = "rolling_walk_forward"
+            await self.persist_training_state(persist=not dry_run,
+                phase=self.training_phase,
+                walk_forward_progress={"completed_folds": 0, "total_folds": len(walk_forward["folds"]),
+                                       "current_fold": None},
+            )
+            for fold in walk_forward["folds"]:
+                self.training_phase = f"wfo_fold_{fold['fold']}_training"
+                await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
+                train_data = await partition(fold["in_sample_start_utc"], fold["train_cutoff_utc"])
+                validation_data = await partition(fold["validation_start_utc"], fold["validation_cutoff_utc"])
+                oos_data = await partition(fold["oos_start_utc"], fold["oos_cutoff_utc"])
+                fold_model, fold_report = await self._training_compute(
+                    train_shared_return, train_data, validation_data, oos_data,
                 )
-                gate_data = await self._training_compute(
-                    self.backtester.collect_style_pairs, bars_map, config,
-                    specs, start_utc=validation_end + embargo, cutoff_utc=gate_end,
-                )
-                self.training_phase = "shared_return_training"
-                from backend.evolution.meta_labeler import train_shared_return
-                shared_model, shared_report = await self._training_compute(
-                    train_shared_return, paired, validation, gate_data,
-                )
-                shared_report["portfolio"] = None
-                if shared_model.trained:
-                    from backend.evolution.portfolio import run_portfolio
-                    self.training_phase = "portfolio_replay"
-                    portfolio = await self._training_compute(
-                        run_portfolio, self.backtester, bars_map, config,
-                        specs, shared_model, start_utc=validation_end + embargo,
-                        cutoff_utc=gate_end,
-                    )
-                    # Keep full replay ledger in the existing immutable dataset store.
-                    if not dry_run:
-                        await self.db.save_learning_dataset({**portfolio, "dataset_id": portfolio["report_id"]})
-                    shared_report["portfolio"] = {
-                        **{k: v for k, v in portfolio.items() if k != "books"},
-                        "books": {name: {k: v for k, v in book.items() if k != "trade_log"}
-                                  for name, book in portfolio["books"].items()},
-                        "persisted": not dry_run,
-                    }
-                if not dry_run:
-                    for dataset in (validation, gate_data):
-                        await self.db.save_learning_dataset(dataset)
-                    if (shared_report["status"] == "RESEARCH_PASS"
-                            and shared_report["portfolio"] is not None
-                            and shared_report["portfolio"]["status"] == "PORTFOLIO_RESEARCH_PASS"):
-                        artifact_id = uuid4().hex
-                        artifact_path = Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl"
-                        await self._training_compute(shared_model.save_research, artifact_path)
-                        digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
-                        shared_report["artifact_saved"] = True
-                        shared_report["artifact_id"] = artifact_id
-                        preview_candidate = {
-                            "kind": "SHARED_PREVIEW_ONLY", "activation_allowed": False,
-                            "artifact_id": artifact_id, "sha256": digest,
-                            "dataset_ids": shared_report["dataset_ids"], "train_pairs": shared_report["train_pairs"],
-                            "portfolio_id": portfolio["report_id"],
-                            "config_hash": shared_config_hash(paired["config"]),
-                            "specs": {s: row["spec"] for s, row in paired["input"].items()},
-                            "server_offset_sec": paired["server_offset_sec"],
-                            "reference_equity": paired["reference_equity"],
-                            "slippage_points": paired["slippage_points_default"],
-                            "not_before": gate_end,
-                        }
-                        evidence = {"manifest": preview_candidate, "report": shared_report}
-                        evidence_id = fingerprint(evidence)
-                        await self.db.save_learning_dataset({**evidence, "dataset_id": evidence_id})
-                        preview_candidate = {**preview_candidate, "evidence_id": evidence_id}
+                fold_result = {
+                    **fold, "status": fold_report["status"],
+                    "train_pairs": fold_report["train_pairs"],
+                    "validation_pairs": fold_report["validation_pairs"],
+                    "oos_pairs": fold_report["gate_pairs"],
+                    "dataset_ids": fold_report["dataset_ids"],
+                    "validation": fold_report.get("validation"), "oos": fold_report.get("gate"),
+                }
+                if fold_model.trained:
+                    fold_result["model_dataset_id"] = fold_model.dataset_id
+                    model_schedule.append({"start_utc": fold["oos_start_utc"],
+                                           "cutoff_utc": fold["oos_cutoff_utc"], "model": fold_model})
+                    oos_predictions.extend(await self._training_compute(
+                        collect_oos_predictions, fold_model, oos_data, fold=fold["fold"],
+                    ))
+                fold_results.append(fold_result)
+                await self.persist_training_state(persist=not dry_run, walk_forward_progress={
+                    "completed_folds": len(fold_results), "total_folds": len(walk_forward["folds"]),
+                    "current_fold": fold["fold"], "last_fold_status": fold_report["status"],
+                    "trained_folds": sum(1 for row in fold_results if row.get("model_dataset_id")),
+                })
+
+            combined_oos = await asyncio.to_thread(summarize_oos_predictions, oos_predictions)
+            fold_count = len(fold_results)
+            if fold_count < 3 or not model_schedule:
+                wfo_status = "INSUFFICIENT_EVIDENCE"
+            elif all(row["status"] == "RESEARCH_PASS" for row in fold_results):
+                wfo_status = "WFO_PASS"
+            elif any(row["status"] == "RESEARCH_REJECTED" for row in fold_results):
+                wfo_status = "RESEARCH_REJECTED"
             else:
-                shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
-                                 "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
-                                 "validation_pairs": 0, "gate_pairs": 0, "validation": None, "gate": None}
-            self.training_phase = "saving_results"
+                wfo_status = "INSUFFICIENT_EVIDENCE"
+            wfo_portfolio = None
+            if model_schedule:
+                self.training_phase = "rolling_portfolio_replay"
+                await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
+                wfo_report = await self._training_compute(
+                    run_portfolio, research_backtester, bars_map, config, specs,
+                    model_schedule[0]["model"], start_utc=model_schedule[0]["start_utc"],
+                    cutoff_utc=walk_forward["final_holdout"]["holdout_start_utc"],
+                    model_schedule=model_schedule,
+                )
+                if not dry_run:
+                    await self.db.save_learning_dataset({**wfo_report, "dataset_id": wfo_report["report_id"]})
+                wfo_portfolio = {
+                    **{key: value for key, value in wfo_report.items() if key not in ("books", "model_schedule")},
+                    "model_schedule": wfo_report["model_schedule"],
+                    "books": {name: {key: value for key, value in book.items() if key != "trade_log"}
+                              for name, book in wfo_report["books"].items()},
+                }
+
+            final = walk_forward["final_holdout"]
+            train_data = await partition(final["in_sample_start_utc"], final["train_cutoff_utc"])
+            validation_data = await partition(final["validation_start_utc"], final["validation_cutoff_utc"])
+            gate_data = await partition(final["holdout_start_utc"], final["holdout_cutoff_utc"])
+            self.training_phase = "final_untouched_holdout_training"
+            await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
+            shared_model, shared_report = await self._training_compute(
+                train_shared_return, train_data, validation_data, gate_data,
+            )
+            portfolio = None
+            if shared_model.trained:
+                self.training_phase = "final_holdout_portfolio_replay"
+                await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
+                portfolio = await self._training_compute(
+                    run_portfolio, research_backtester, bars_map, config, specs, shared_model,
+                    start_utc=final["holdout_start_utc"], cutoff_utc=final["holdout_cutoff_utc"],
+                )
+                if not dry_run:
+                    await self.db.save_learning_dataset({**portfolio, "dataset_id": portfolio["report_id"]})
+                shared_report["portfolio"] = {
+                    **{key: value for key, value in portfolio.items() if key != "books"},
+                    "books": {name: {key: value for key, value in book.items() if key != "trade_log"}
+                              for name, book in portfolio["books"].items()},
+                    "persisted": not dry_run,
+                }
+            else:
+                shared_report["portfolio"] = None
+            shared_report["walk_forward"] = {
+                "status": wfo_status, "configuration": walk_forward["configuration"],
+                "eligible_symbols": walk_forward["eligible_symbols"],
+                "excluded_symbols": walk_forward["excluded_symbols"],
+                "fold_count": fold_count, "folds": fold_results,
+                "combined_oos": combined_oos, "portfolio": wfo_portfolio,
+                "source_dataset_id": paired["dataset_id"],
+                "final_holdout": {key: value for key, value in final.items() if "utc" in key},
+            }
+            if (wfo_status != "WFO_PASS" or shared_report["status"] != "RESEARCH_PASS"
+                    or shared_report["portfolio"] is None
+                    or shared_report["portfolio"]["status"] != "PORTFOLIO_RESEARCH_PASS"
+                    or wfo_portfolio is None or wfo_portfolio["status"] != "PORTFOLIO_RESEARCH_PASS"):
+                if shared_report["status"] == "RESEARCH_PASS":
+                    shared_report["status"] = "RESEARCH_REJECTED"
+                shared_report["activation_allowed"] = False
+
+            preview_candidate = None
             candidate = None
             candidate_status = None
+            self.training_phase = "saving_results"
+            await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
             if not dry_run:
+                for dataset in (train_data, validation_data, gate_data):
+                    await self.db.save_learning_dataset(dataset)
+                if (shared_report["status"] == "RESEARCH_PASS" and shared_model.trained
+                        and shared_report["walk_forward"]["status"] == "WFO_PASS"):
+                    artifact_id = uuid4().hex
+                    artifact_path = Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl"
+                    await self._training_compute(shared_model.save_research, artifact_path)
+                    digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+                    shared_report["artifact_saved"] = True
+                    shared_report["artifact_id"] = artifact_id
+                    preview_candidate = {
+                        "kind": "SHARED_PREVIEW_ONLY", "activation_allowed": False,
+                        "artifact_id": artifact_id, "sha256": digest, "feature_schema": STYLE_FEATURE_SCHEMA,
+                        "dataset_ids": shared_report["dataset_ids"], "train_pairs": shared_report["train_pairs"],
+                        "portfolio_id": portfolio["report_id"],
+                        "config_hash": shared_config_hash(train_data["config"]),
+                        "specs": {symbol: spec.model_dump(mode="json") for symbol, spec in specs.items()},
+                        "server_offset_sec": offset, "reference_equity": train_data["reference_equity"],
+                        "slippage_points": research_backtester.slippage_points,
+                        "not_before": final["holdout_cutoff_utc"],
+                    }
+                    evidence = {"manifest": preview_candidate, "report": shared_report}
+                    evidence_id = fingerprint(evidence)
+                    await self.db.save_learning_dataset({**evidence, "dataset_id": evidence_id})
+                    preview_candidate = {**preview_candidate, "evidence_id": evidence_id}
+
                 async with self._champion_lock:
                     if self.gate.active_challenger is not None:
                         candidate_status = "CANDIDATE_IN_REVIEW"
@@ -1668,90 +2198,107 @@ class TradingOrchestrator:
                         candidate_status = "SHARED_RESEARCH_NOT_PASSED"
 
             result = {
-                "status": "completed",
-                "challenger_status": candidate_status,
+                "status": "completed", "challenger_status": candidate_status,
                 "challenger": candidate.model_dump(mode="json") if candidate else None,
-                "reflection": None,  # legacy response field; no reflection is generated
-                "ml_train": None,
-                "ml_decision": None,
+                "reflection": None, "ml_train": None, "ml_decision": None,
                 "training_bars": {symbol: len(bars) for symbol, bars in bars_map.items()},
-                "train_cut_utc": cutoff,
-                "learning_dataset": paired_summary,
-                "paired_dataset": paired_summary,
-                "shared_return": shared_report,
+                "train_cut_utc": cutoff, "learning_dataset": paired_summary,
+                "paired_dataset": paired_summary, "paper_experiences": paper_full["diagnostics"],
+                "walk_forward": shared_report["walk_forward"], "shared_return": shared_report,
             }
             if research:
                 warnings = []
+                if shared_report["walk_forward"]["status"] != "WFO_PASS":
+                    warnings.append("Rolling Walk-Forward did not pass across all fold OOS windows.")
                 if shared_report["status"] != "RESEARCH_PASS":
-                    warnings.append("Shared expected-return research gate not passed.")
-                portfolio = shared_report.get("portfolio")
-                if portfolio is None or portfolio["status"] != "PORTFOLIO_RESEARCH_PASS":
-                    warnings.append("Portfolio research evidence is insufficient or rejected.")
-                warnings.append("Forward validation pending; no execution authority. M1 margin proxy, no historical swap/news.")
-                audit = {"kind": "SHARED_RETURN_V3",
-                         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                         "window_bars": limit, "server_offset_sec": offset, "dry_run": dry_run,
-                         "force": False, "mode_label": "DRY RUN" if dry_run else "RESEARCH ONLY",
-                         "train_cut_utc": cutoff, "paired_dataset": paired_summary,
-                         "shared_return": shared_report, "warnings": warnings,
-                         "coverage": [{"symbol": sym, "bars": len(bars)} for sym, bars in sorted(bars_map.items())],
-                         "markdown_report": "# Shared ML — Training & OOS Audit\n\n## Data Coverage\n\n" +
-                             "\n".join(f"- {sym}: {len(bars)} M1 bars" for sym, bars in sorted(bars_map.items())) +
-                             "\n\n## Validation warnings\n\n" + "\n".join(f"- {w}" for w in warnings)}
-                if paired_summary is not None:
-                    audit["markdown_report"] += (
-                        "\n\n## Paired Normal / Fixed Hit & Run dataset (research only)\n\n"
-                        f"- Dataset: {paired_summary['dataset_id']}\n"
-                        f"- Complete pairs: {paired_summary['complete_pairs']}\n"
-                        f"- Infeasible: {paired_summary['infeasible']}; censored: {paired_summary['censored']}\n"
-                        "- Consumed by Shared ML only; no order authority.\n"
-                    )
-                if shared_report is not None:
-                    audit["markdown_report"] += (
-                        "\n## Shared expected-return model — research only\n\n"
-                        f"- Status: {shared_report['status']}\n"
-                        f"- Pairs train / validation / final holdout: {shared_report['train_pairs']} / "
-                        f"{shared_report['validation_pairs']} / {shared_report['gate_pairs']}\n"
-                        f"- Saved research artifact: {shared_report['artifact_saved']}\n"
-                        "- No authority to activate or dispatch orders. Forward validation pending.\n"
-                    )
-                    for partition in ("validation", "gate"):
-                        stats = shared_report.get(partition)
-                        if stats:
-                            policy = stats["policy"]
-                            audit["markdown_report"] += (
-                                f"\n{partition}: mean realized money per opportunity "
-                                f"{policy['mean_net_money_per_opportunity']:.4f}; "
-                                f"Normal / Hit & Run / No Trade = {policy['normal']} / {policy['hitrun']} / {policy['no_trade']}\n"
-                            )
-                if shared_report is not None and shared_report.get("portfolio"):
-                    p = shared_report["portfolio"]
-                    audit["markdown_report"] += (
-                        "\n## Portfolio replay — final holdout (research only)\n\n"
-                        f"- Status: {p['status']}\n"
-                        f"- Report: {p['report_id']}\n"
-                        "- Margin is a fixed hypothetical proxy, not broker margin.\n"
-                    )
-                    for name, book in p["books"].items():
-                        audit["markdown_report"] += (
-                            f"- {name}: net {book['net_money']:.4f}; closed {book['closed_trades']}; "
-                            f"open {book['open_positions']}; max DD {book['max_drawdown_pct']:.3f}%\n"
-                        )
+                    warnings.append("Shared expected-return or final untouched holdout gate was rejected.")
+                if shared_report.get("portfolio") is None or shared_report["portfolio"]["status"] != "PORTFOLIO_RESEARCH_PASS":
+                    warnings.append("Final holdout Portfolio Replay is insufficient or rejected.")
+                warnings.append("Research/Shadow preview only; no broker execution authority.")
+                audit = {
+                    "kind": "SHARED_RETURN_V3", "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                    "server_offset_sec": offset, "dry_run": dry_run, "mode_label": "DRY RUN" if dry_run else "RESEARCH ONLY",
+                    "walk_forward": shared_report["walk_forward"], "paired_dataset": paired_summary,
+                    "shared_return": shared_report, "warnings": warnings,
+                    "coverage": [{"symbol": sym, "bars": len(bars),
+                                  "from_utc": walk_forward["coverage"][sym]["start_utc"],
+                                  "to_utc": walk_forward["coverage"][sym]["end_utc"],
+                                  "duration_days": round((walk_forward["coverage"][sym]["end_utc"]-
+                                                           walk_forward["coverage"][sym]["start_utc"])/86400, 2)}
+                                 for sym, bars in sorted(bars_map.items())],
+                    "markdown_report": "# Shared ML — Rolling Walk-Forward & Untouched Holdout\n\n"
+                        + "\n".join(f"- {sym}: {len(bars)} M1 bars" for sym, bars in sorted(bars_map.items()))
+                        + f"\n\n- Walk-forward status: {shared_report['walk_forward']['status']}"
+                        + f"\n- OOS folds: {fold_count}; eligible symbols: {', '.join(walk_forward['eligible_symbols'])}"
+                        + f"\n- Paper valid pairs collected: {paper_full['diagnostics']['complete_pairs']}"
+                        + f"\n- Final research status: {shared_report['status']}\n"
+                        + "\n## Warnings\n\n" + "\n".join(f"- {warning}" for warning in warnings),
+                }
                 if persist_audit:
                     if not dry_run:
                         await self.db.set_kv("last_research_audit", audit, utc_now_ms())
                     self.last_research_audit = audit
                 result["audit"] = audit
-                # Research cannot replace the active preview; explicit registry approval is required.
+
             if not dry_run:
                 summary = {"status": shared_report["status"], "challenger_status": candidate_status,
                            "train_pairs": shared_report["train_pairs"],
                            "validation_pairs": shared_report["validation_pairs"],
-                           "gate_pairs": shared_report["gate_pairs"],
+                           "gate_pairs": shared_report["gate_pairs"], "walk_forward": {
+                               "status": wfo_status, "fold_count": fold_count,
+                               "oos_predictions": combined_oos["predictions"],
+                               "unique_oos_opportunities": combined_oos["unique_opportunities"]},
+                           "paper_experiences": paper_full["diagnostics"],
                            "portfolio_status": (shared_report.get("portfolio") or {}).get("status"),
                            "updated_at_ms": utc_now_ms(), "activation_allowed": False}
                 await self.db.set_kv("last_shared_evolution", summary, utc_now_ms())
                 self.last_shared_evolution = summary
+            if shared_model.trained or any("model_dataset_id" in row for row in fold_results):
+                watermark = max((int(row.get("close_time_utc", 0)) for row in paper_full["rows"]),
+                                default=int(self.training_state.get("dataset_watermark", 0) or 0))
+                watermark_opportunities = sorted({row["opportunity_id"] for row in paper_full["rows"]
+                                                  if int(row.get("close_time_utc", 0)) == watermark})
+                await self.persist_training_state(persist=not dry_run,
+                    status="COMPLETED", last_result={"status": result["status"],
+                                                     "research_status": shared_report["status"]},
+                    phase=None,
+                    last_successful_training_ms=utc_now_ms(),
+                    last_trained_model_version=(shared_model.dataset_id if shared_model.trained else
+                                                next((row.get("model_dataset_id") for row in reversed(fold_results)
+                                                      if row.get("model_dataset_id")), None)),
+                    last_dataset_id=paired["dataset_id"], dataset_watermark=watermark,
+                    dataset_watermark_opportunities=watermark_opportunities,
+                    last_dataset_composition={
+                        "training_sources": train_data["diagnostics"].get("training_sources", {}),
+                        "training_symbols": train_data["diagnostics"].get("training_symbols", {}),
+                        "paper_pairs_in_final_fit": sum(1 for row in train_data["rows"]
+                                                         if row.get("source") == "PAPER") // 2,
+                        "paper_pairs_collected": paper_full["diagnostics"]["complete_pairs"],
+                        "valid_pairs_in_final_fit": train_data["diagnostics"].get("complete_pairs", 0),
+                        "model_fit_completed": shared_model.trained,
+                    },
+                )
+            else:
+                watermark = max((int(row.get("close_time_utc", 0)) for row in paper_full["rows"]),
+                                default=int(self.training_state.get("dataset_watermark", 0) or 0))
+                watermark_opportunities = sorted({row["opportunity_id"] for row in paper_full["rows"]
+                                                  if int(row.get("close_time_utc", 0)) == watermark})
+                await self.persist_training_state(persist=not dry_run,
+                    status="COMPLETED",
+                    last_result={"status": result["status"], "research_status": shared_report["status"]},
+                    phase=None,
+                    last_dataset_id=paired["dataset_id"], dataset_watermark=watermark,
+                    dataset_watermark_opportunities=watermark_opportunities,
+                    last_dataset_composition={
+                        "training_sources": train_data["diagnostics"].get("training_sources", {}),
+                        "training_symbols": train_data["diagnostics"].get("training_symbols", {}),
+                        "paper_pairs_in_final_fit": sum(1 for row in train_data["rows"]
+                                                         if row.get("source") == "PAPER") // 2,
+                        "paper_pairs_collected": paper_full["diagnostics"]["complete_pairs"],
+                        "valid_pairs_in_final_fit": train_data["diagnostics"].get("complete_pairs", 0),
+                        "model_fit_completed": False,
+                    },
+                )
             if candidate is not None:
                 await self._log_decision(DecisionEvent(
                     symbol="EVOLUTION", category="EVOLUTION", tag=f"SHARED {candidate.status}",
@@ -1759,6 +2306,9 @@ class TradingOrchestrator:
                 ))
                 await self._notify(f"Evolution cycle {candidate.version_id}: {candidate.status}")
             return result
+        except Exception as exc:
+            await self.persist_training_state(persist=not dry_run, status="FAILED", last_error=type(exc).__name__)
+            raise
         finally:
             self.evolution_running = False
             self.training_phase = None
@@ -1801,6 +2351,7 @@ class TradingOrchestrator:
         self.shared_preview_context = dict(manifest or {})
         self.shared_registry_error = error
         self.shared_previews.clear()
+        self.shared_preview_plans.clear()
 
     async def _restore_shared_preview(self) -> None:
         manifest = self.gate.active_snapshot.shared_research
@@ -1933,6 +2484,18 @@ class TradingOrchestrator:
                         "pct_of_window": 0.0,
                     }
                 )
+        challenger = self.gate.active_challenger
+        challenger_status = None if challenger is None else {
+            "version_id": challenger.version_id, "status": challenger.status,
+            "source": challenger.source, "created_at_ms": challenger.created_at_ms,
+            "oos_metrics": challenger.oos_metrics.model_dump(mode="json"),
+            "champion_oos_metrics": challenger.champion_oos_metrics.model_dump(mode="json"),
+            "shadow_trades": challenger.shadow_trades, "shadow_pf": challenger.shadow_pf,
+            "shadow_max_dd_pct": challenger.shadow_max_dd_pct,
+            "rejection_reason": challenger.rejection_reason,
+        }
+        champion = self.gate.active_snapshot
+        paired_experiences = await self._paired_experience_status()
         return {
             "running": self.evolution_running or (
                 self._research_task is not None and not self._research_task.done()
@@ -1940,6 +2503,20 @@ class TradingOrchestrator:
             "phase": self.training_phase,
             "last_job": self._research_job,
             "experiences": await self.experiences.get_stats(),
+            "paired_experiences": paired_experiences,
+            "training_status": self.training_status_view(),
+            "training_configuration": {
+                "schedule_interval_minutes": self.config.evolution.schedule_interval_minutes,
+                "minimum_new_paired_experiences": self.config.evolution.min_new_paired_experiences,
+                "source_weights": dict(self.config.experiences.source_weights),
+            },
+            "last_shared_evolution": self.last_shared_evolution,
+            "champion": {
+                "version_id": champion.version_id, "status": champion.status,
+                "oos_metrics": champion.oos_metrics.model_dump(mode="json"),
+                "note": champion.note,
+            },
+            "challenger": challenger_status,
             "window_bars_default": target_bars,
             "server_offset_sec": offset,
             "coverage": coverage,
