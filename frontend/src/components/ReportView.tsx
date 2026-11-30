@@ -492,69 +492,11 @@ export const ReportView: React.FC<Props> = ({ onToast }) => {
               </div>
 
               {/* Live vs OOS Scientist Decay Check */}
-              {report.oos_benchmark && (
-                <div className="p-2.5 rounded cockpit-sub space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold uppercase tracking-wider text-[#8A9BB5]">Live Book vs Training Ground OOS Benchmark</span>
-                    <span className="mono text-[#8A9BB5]">{report.oos_benchmark.generated_utc}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-xs mono">
-                    <div>
-                      <span className="text-[#8A9BB5] font-sans block text-[11px]">Profit Factor</span>
-                      <b>{s.profit_factor.toFixed(2)}</b> <span className="text-[#8A9BB5]">vs OOS {report.oos_benchmark.profit_factor.toFixed(2)}</span>
-                    </div>
-                    <div>
-                      <span className="text-[#8A9BB5] font-sans block text-[11px]">Win Rate</span>
-                      <b>{fmtPct(s.win_rate)}</b> <span className="text-[#8A9BB5]">vs OOS {fmtPct(report.oos_benchmark.win_rate)}</span>
-                    </div>
-                    <div>
-                      <span className="text-[#8A9BB5] font-sans block text-[11px]">Expectancy</span>
-                      <b>{fmtSignedR(s.expectancy_r)}</b> <span className="text-[#8A9BB5]">vs OOS {fmtSignedR(report.oos_benchmark.expectancy_r)}</span>
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* Live ML Calibration */}
-            <div className="xl:col-span-6 cockpit-card rounded-lg p-3.5 space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider">Live ML Calibration</h3>
-              <div className="grid grid-cols-1 gap-3">
-                {/* Live ML Confidence Buckets */}
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A9BB5]">Live ML P(win) Calibration</div>
-                  <table className="w-full text-xs text-left border-collapse mono">
-                    <thead>
-                      <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                        <th className="py-1">ML Bucket</th>
-                        <th className="py-1 text-right">n</th>
-                        <th className="py-1 text-right">Actual WR</th>
-                        <th className="py-1 text-right">Gap</th>
-                        <th className="py-1 text-right">Avg R</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1F2D45]/70">
-                      {report.ml_buckets.length === 0 ? (
-                        <tr><td colSpan={5} className="py-3 text-center text-[#8A9BB5] font-sans">No trades in this book</td></tr>
-                      ) : (
-                        report.ml_buckets.map((b) => (
-                          <tr key={b.bucket}>
-                            <td className="py-1.5 font-semibold text-white">{b.bucket}</td>
-                            <td className="py-1.5 text-right">{b.trades}</td>
-                            <td className="py-1.5 text-right">{fmtPct(b.actual_wr)}</td>
-                            <td className={`py-1.5 text-right ${Math.abs(b.gap) <= 0.08 ? 'text-[#10B981]' : 'text-[#F59E0B]'}`}>
-                              {b.gap >= 0 ? '+' : ''}{(b.gap * 100).toFixed(1)}%
-                            </td>
-                            <td className={`py-1.5 text-right ${b.avg_r >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                              {b.avg_r >= 0 ? '+' : ''}{b.avg_r.toFixed(3)}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+            <div className="xl:col-span-6 cockpit-card rounded-lg p-3.5 space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider">Shared ML validation</h3>
+              <p className="text-xs text-[#8A9BB5]">Expected-return research and portfolio holdouts are available in Training Ground. Forward performance is not yet validated.</p>
             </div>
           </div>
 

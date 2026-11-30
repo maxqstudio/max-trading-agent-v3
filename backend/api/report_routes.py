@@ -229,35 +229,6 @@ def _breakdown(
     return rows
 
 
-def _ml_live_buckets(trades: Sequence[TradeRecord]) -> list[dict[str, Any]]:
-    buckets = [
-        ("< 45%", 0.0, 0.45),
-        ("45% – 55%", 0.45, 0.55),
-        ("55% – 65%", 0.55, 0.65),
-        ("≥ 65%", 0.65, 1.01),
-    ]
-    out: list[dict[str, Any]] = []
-    for label, lo, hi in buckets:
-        items = [t for t in trades if lo <= t.ml_confidence < hi]
-        if not items:
-            continue
-        n = len(items)
-        wins = sum(1 for t in items if t.pnl_money > 0)
-        avg_pred = sum(t.ml_confidence for t in items) / n
-        actual_wr = wins / n
-        out.append(
-            {
-                "bucket": label,
-                "trades": n,
-                "avg_pred": round(avg_pred, 4),
-                "actual_wr": round(actual_wr, 4),
-                "gap": round(actual_wr - avg_pred, 4),
-                "avg_r": round(sum(t.pnl_r for t in items) / n, 3),
-            }
-        )
-    return out
-
-
 def _build_markdown(report: dict[str, Any]) -> str:
     s = report["summary"]
     lines = [

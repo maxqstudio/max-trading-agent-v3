@@ -1,4 +1,4 @@
-"""Research Lab API endpoints: historical bar coverage, MT5 CSV/TSV import, and offline DL/ML pre-training + OOS audit."""
+"""Research Lab API endpoints: historical bar coverage, MT5 CSV/TSV import, and offline Shared ML training + portfolio audit."""
 
 from __future__ import annotations
 

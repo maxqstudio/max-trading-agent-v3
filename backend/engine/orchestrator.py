@@ -1941,8 +1941,6 @@ class TradingOrchestrator:
             "last_job": self._research_job,
             "experiences": await self.experiences.get_stats(),
             "window_bars_default": target_bars,
-            "recency_half_life_days": self.config.evolution.recency_half_life_days,
-            "ml_min_oos_gain": self.config.evolution.ml_min_oos_gain,
             "server_offset_sec": offset,
             "coverage": coverage,
             "shared_champion": self.shared_model_status(),
