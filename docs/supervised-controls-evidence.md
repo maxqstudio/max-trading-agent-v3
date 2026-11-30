@@ -151,3 +151,29 @@ Synthetic integration covers pending exclusion, virtual/virtual and actual/virtu
 pairs, cutoff exclusion, lineage into merged rows and persistent consumption records.
 These fixtures are not actual Owner trades or evidence of profitability. Actual
 scheduled training with new Owner experiences remains unobserved; coverage is short.
+
+## Phase F — Market Watch implementation
+
+Existing canvas engine now sits in a Market Watch component with Single Market and
+responsive 2×2 Quad Market modes, independent symbol/book selectors, per-panel enlarge,
+expanded dashboard view and restore. Four panels retain their state while hidden;
+hidden/offscreen charts skip canvas painting. Mobile quad stacks in a bounded scroll
+region rather than expanding the whole cockpit. Expansion can be restored with Escape.
+
+The existing single telemetry connection supplies every panel. A stale closure in the
+fallback polling interval was corrected so it no longer polls while WebSocket is open.
+Charts retain at most 180 input bars. Static closed candles, grid and indicator layers
+are cached; live candle, quote, position rails/P&L and crosshair paint separately.
+Cache invalidates on history, dimensions, settings, position bracket, markers or price
+range changes. UTC-normalized display bars align manual-close markers with execution
+events. Backend storage/training timestamps are unchanged by this display normalization.
+
+Overlay selection names the exact book and never substitutes a different book's
+position. Shared ML labels are explicit. Paper settlement events include book/position
+identity, exit price/reason and close time for manual-close chart markers.
+
+Validation so far: TypeScript/Vite build passed (1,599 modules); focused paper/lifecycle/
+API simulation tests **21 passed**. Browser interaction, canvas rendering/performance,
+desktop/mobile and expanded-mode acceptance are still pending. Chrome DevTools MCP
+is not configured in this session; browser validation will use available computer-use
+capabilities with an isolated synthetic runtime.

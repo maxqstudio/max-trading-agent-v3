@@ -20,7 +20,7 @@ import { BrainView } from './components/BrainView';
 import { EvolutionView } from './components/EvolutionView';
 import { ForensicsView } from './components/ForensicsView';
 import { KillSwitchModal } from './components/KillSwitchModal';
-import { LiveCandleChart, toChartPosition } from './components/LiveCandleChart';
+import { MarketWatch } from './components/MarketWatch';
 import { LiveStatusStrip } from './components/LiveStatusStrip';
 import { PaperCloseButton, PaperCloseAll } from './components/PaperCloseControls';
 import { PaperCompare } from './components/PaperCompare';
@@ -56,16 +56,7 @@ export default function App() {
   };
 
   const symbols = state?.radar?.map((r) => r.symbol) || ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
-  const activeRadar = state?.radar?.find((r) => r.symbol === selectedSym) || state?.radar?.[0];
-  const activeMt5Pos = state?.positions?.find((p) => p.symbol === activeRadar?.symbol);
   const paperPositions = state?.paper?.positions || [];
-  const activePaperPos =
-    state?.paper?.books?.normal?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    state?.paper?.books?.hitrun?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    state?.paper?.books?.raw?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    state?.paper?.books?.raw_hitrun?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    paperPositions.find((p) => p.symbol === activeRadar?.symbol);
-  const activePosForChart = toChartPosition(activeMt5Pos, activePaperPos);
   const eq = state?.account?.equity ?? 10000;
   const dayPnl = state?.account?.daily_pnl ?? 0;
   const ddPct = state?.account?.daily_dd_pct ?? 0;
@@ -296,28 +287,8 @@ export default function App() {
           {tab === 'cockpit' && (
             <>
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-                {/* Live M1 Chart Panel */}
-                <div className="xl:col-span-8 cockpit-card rounded-lg overflow-hidden flex flex-col">
-                  <div className="px-3 py-2 border-b border-[#1F2D45] flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex rounded-md overflow-hidden border border-[#1F2D45] mono text-xs font-bold">
-                      {symbols.map((s) => (
-                        <button
-                          key={s}
-                          onClick={() => setSelectedSym(s)}
-                          className={`px-2.5 py-1 cursor-pointer ${
-                            selectedSym === s ? 'bg-[#3B82F6] text-white' : 'bg-[#121B2B] text-[#8A9BB5] hover:text-white'
-                          }`}
-                        >
-                          {s}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-3 text-xs mono">
-                      <span className="text-[#8A9BB5]">Readiness: <b className="text-[#10B981]">{activeRadar?.readiness ?? 0}%</b></span>
-                      <span className="text-[#8A9BB5]">Pressure: <b className="text-[#06B6D4]">{activeRadar?.buy_pressure ?? 50}% BUY</b></span>
-                    </div>
-                  </div>
-                  <LiveCandleChart symbolData={activeRadar} position={activePosForChart} />
+                <div className="xl:col-span-8 min-w-0">
+                  <MarketWatch state={state} market={selectedSym} onMarket={setSelectedSym} />
                 </div>
 
                 {/* Multi-Pair AI Radar */}

@@ -129,6 +129,7 @@ export function useLiveTelemetry() {
 
   useEffect(() => {
     let alive = true;
+    let streamConnected = false;
     let ws: WebSocket | null = null;
     let retryMs = 800;
     let retryTimer: number | undefined;
@@ -152,6 +153,7 @@ export function useLiveTelemetry() {
       ws.onopen = () => {
         if (!alive) return;
         setWsConnected(true);
+        streamConnected = true;
         retryMs = 800;
       };
       ws.onmessage = (ev) => {
@@ -170,6 +172,7 @@ export function useLiveTelemetry() {
       ws.onclose = () => {
         if (!alive) return;
         setWsConnected(false);
+        streamConnected = false;
         retryTimer = window.setTimeout(connect, retryMs);
         retryMs = Math.min(5000, retryMs * 1.5);
       };
@@ -180,7 +183,7 @@ export function useLiveTelemetry() {
 
     connect();
     const pollFallback = window.setInterval(async () => {
-      if (!wsConnected) {
+      if (!streamConnected) {
         try {
           const snap = await api.getState();
           if (alive) setState(snap);

@@ -1670,7 +1670,9 @@ class TradingOrchestrator:
                 strategy_id=p.strategy_id,
                 side=p.side.value,
                 message=f"Paper {PAPER_LABELS[name]} {p.side.value} {p.volume} lot closed @ {px} ({net_r:+.2f}R, ${pnl:+.2f}). Equity ${book.equity:,.2f}",
-                metadata={"pnl": pnl, "pnl_r": round(net_r, 3)},
+                metadata={"pnl": pnl, "pnl_r": round(net_r, 3), "paper_book": name,
+                          "position_id": self._paper_position_id(name, p), "exit_reason": reason,
+                          "exit_price": trade.exit_price, "close_time": now_sec},
             )
         )
         return trade
@@ -2894,7 +2896,8 @@ class TradingOrchestrator:
             tk = self.ticks.get(sym)
             spec = self.specs.get(sym, DEFAULT_SPECS["XAUUSD"])
             b_list = list(self.bars.get(sym, ()))
-            last_bars = [b.model_dump() for b in b_list[-110:]]
+            last_bars = [{**b.model_dump(), "timestamp": b.timestamp - self.server_offset_sec}
+                         for b in b_list[-110:]]
             atr_approx = max((b_list[-1].high - b_list[-1].low), spec.point * 25) if b_list else spec.point * 50
             sp_atr_pct = round(((tk.spread_points * spec.point) / atr_approx) * 100.0, 1) if tk else 0.0
             radar.append(
