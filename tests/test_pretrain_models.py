@@ -397,7 +397,12 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert "dl_champion" not in st_after
         assert st_after["ml_champion"]["trained"] is False
         assert st_after["experiences"]["with_features"] == 96
-        assert run_save.json()["challenger_status"] == "REJECTED"
+        assert run_save.json()["challenger_status"] == "SHARED_RESEARCH_NOT_PASSED"
+        assert run_save.json()["challenger"] is None
+        assert run_save.json()["shared_return"]["activation_allowed"] is False
+        assert run_save.json()["shared_return"]["artifact_saved"] is False
+        assert orch.shared_preview_model is None
+        assert orch.gate.active_challenger is None
 
         def passing_backtest(*args, **kwargs):
             metrics, trades, samples = _fake_backtest_run(*args, **kwargs)
@@ -408,13 +413,25 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
             return metrics, trades, samples
 
         monkeypatch.setattr(CausalBacktester, "run", passing_backtest)
-        staged = client.post("/api/research/run", headers=headers, json={"window_bars": 520}).json()
-        assert staged["challenger_status"] == "SHADOWING"
-        version = staged["challenger"]["version_id"]
-        assert (tmp_path / "snaps" / f"ml_lite_{version}.pkl").is_file()
-        assert not (tmp_path / "snaps" / f"dl_{version}.npz").exists()
+        # A passing legacy WFO must not bypass the shared-return research gate.
+        before_version = orch.gate.active_snapshot.version_id
+        response = client.post("/api/research/run", headers=headers, json={"window_bars": 520})
+        assert response.status_code == 200, response.text
+        staged = response.json()
+        assert staged["challenger_status"] == "SHARED_RESEARCH_NOT_PASSED"
+        assert staged["challenger"] is None
+        assert staged["shared_return"]["status"] in {"INSUFFICIENT_EVIDENCE", "INSUFFICIENT_TIME_COVERAGE"}
+        assert staged["shared_return"]["activation_allowed"] is False
+        assert staged["shared_return"]["artifact_saved"] is False
+        assert not list((tmp_path / "snaps").glob("ml_shared_research_*.pkl"))
+        assert not list((tmp_path / "snaps").glob("ml_lite_*.pkl"))
+        assert not list((tmp_path / "snaps").glob("dl_*.npz"))
         assert not hasattr(orch, 'dl_net')
+        assert orch.gate.active_challenger is None
         assert client.post("/api/evolution/approve", headers=headers).status_code == 400
+        assert orch.gate.active_snapshot.version_id == before_version
+        assert orch.shared_preview_model is None
+        assert orch.shared_preview_view("XAUUSD")["action"] == "no_trade"
 
         # 5. Verify GET /api/report returns KPIs, breakdowns, leaderboard & OOS benchmark
         now_s = int(datetime.now(timezone.utc).timestamp())
