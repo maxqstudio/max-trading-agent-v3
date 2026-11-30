@@ -626,6 +626,13 @@ string BuildSyncJson() {
       int copied = CopyRates(bs, PERIOD_M1, g_gapFrom, g_gapTo, gapRates);
       int error = GetLastError();
       bool synced = (bool)SeriesInfoInteger(bs, PERIOD_M1, SERIES_SYNCHRONIZED);
+      for(int k = 0; k < copied; k++) {
+         if(gapRates[k].time < g_gapFrom || gapRates[k].time > g_gapTo) {
+            copied = -1;
+            error = -32001; // Reject out-of-range terminal returns, even with an API success code.
+            break;
+         }
+      }
       if(copied > 0) j += HistoryRatesJson(g_gapSymbol, (int)SymbolInfoInteger(bs, SYMBOL_DIGITS), gapRates, copied);
       gapResult = "\"history_gap_result\":{\"request_id\":\"" + g_gapId + "\",\"copied\":" + IntegerToString(copied) +
          ",\"synchronized\":" + (synced ? "true" : "false") + ",\"error\":" + IntegerToString(error) + "},";
@@ -654,6 +661,13 @@ string BuildSyncJson() {
       }
       g_backfillRetries[i] = 0;
       ArraySetAsSeries(hRates, false);
+      if(hRates[0].time > g_historyBefore[i] || hRates[copied-1].time > g_historyBefore[i]) {
+         g_backfillPartialRetries[i]++;
+         if(g_backfillPartialRetries[i] % 100 == 1) Print("V3 history OUT_OF_RANGE_RETURN: ", bs,
+            " requested_before=", g_historyBefore[i], " returned_first=", hRates[0].time,
+            " terminal_maxbars=", TerminalInfoInteger(TERMINAL_MAXBARS));
+         continue;
+      }
       g_historyPendingSymbol = i;
       g_historyPendingCount = copied;
       g_historyPendingBefore = hRates[0].time - 1;

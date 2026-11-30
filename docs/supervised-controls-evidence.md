@@ -261,3 +261,36 @@ has not yet been observed through the actual broker bridge. Python MT5 connector
 absent in both local Python 3.15 and 3.12; this is a tooling observation, not proof
 that broker history is unavailable. Deep broker-history and historical timezone
 evidence are still required.
+
+## Actual MT5 read-only probe after Owner started terminal
+
+At 2026-11-30 08:38 UTC (16:38 Singapore), the existing terminal was connected,
+build 6333, `maxbars=100000`, account `trade_mode=0` / `margin_mode=2` (demo/hedging).
+All four logical markets resolved to `.m` broker symbols. XAUUSD.m reported point
+and tick size 0.01, tick value 1.0 and minimum/step volume 0.01. These are current
+specifications, not proof of historical specifications or commission/slippage.
+
+Tooling used an isolated temporary Python 3.12 environment with MetaTrader5 5.0.6231.
+The audit script reads terminal/account mode, symbol specs, ticks and six one-week
+M1 windows per market; it contains no order API calls. It refuses to initialize
+when no terminal64 process is running. No application dependency or Owner SQLite
+database was changed. Raw sanitized evidence is `docs/mt5-history-readonly-evidence.json`.
+
+All markets returned valid week windows at present, 30 and 90 days ago. XAUUSD
+returned 6,899 in-range M1 bars for the 90-day-old week; the other markets returned
+7,189–7,194. Thus 20-day local coverage was an acquisition limit, not all accessible
+history. The 180-, 365- and 541-day-old probes returned one bar outside their requested
+interval, despite success status. Such returns are explicitly rejected in the report
+and now also rejected in EA gap/deep retrieval before ingestion or cursor progress.
+
+Official Python API documentation states chart-history access is bounded by terminal
+Max bars in chart: https://www.mql5.com/en/docs/python_metatrader5/mt5copyratesrange_py.
+The observed 100,000-bar terminal setting is a demonstrated retrieval constraint;
+it does not prove the broker lacks older history. No terminal setting was changed,
+no EA was installed, and the terminal was not restarted by this probe. Historical
+DST mapping, full 12–18 month coverage and commission evidence remain unverified.
+
+Validation: full suite at pre-range-guard tree **397 passed in 51.20s**. After adding
+the range guards: focused history/bridge/installer **19 passed** and temporary EA
+compile **0 errors, 0 warnings**. GitHub Actions at `ea2b23a` independently reported
+tests, frontend-build and secret-scan success. Final-head checks remain pending.
