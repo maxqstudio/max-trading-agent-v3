@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
@@ -36,12 +37,12 @@ from backend.core.models import (
 )
 from backend.evolution.champion_gate import ChampionChallengerGate
 from backend.evolution.experience_hub import UnifiedExperienceHub
-from backend.evolution.experience_integrity import entry_provenance
+from backend.evolution.experience_integrity import entry_provenance, fingerprint
 from backend.engine.exit_policy import NetTake, ProfitLock, evaluate, net_take, stage_stop
 from backend.engine.exit_selector import ExitStyleSelector
 from backend.engine.filters import HTF_BUCKETS, ICHI_BUCKETS, SESSIONS, FilterLearner, decide
 from backend.engine.hitrun_stop import FixedHitRunPlan, plan_fixed_bracket
-from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff
+from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff, SharedReturnModel, predict_style_action
 from backend.evolution.optimizer import PurgedWalkForwardOptimizer
 from backend.evolution.pretrain import build_training_audit
 from backend.features.dataset import extract_meta_features
@@ -184,6 +185,9 @@ class TradingOrchestrator:
 
         # Existing model components (further Lite pruning pending)
         self.ml_labeler = CalibratedMetaLabeler()
+        self.shared_preview_model: SharedReturnModel | None = None
+        self.shared_preview_context: dict = {}
+        self.shared_previews: dict[str, dict] = {}
         self.shadow_ml_labeler: CalibratedMetaLabeler | None = None
         self.optimizer = PurgedWalkForwardOptimizer()
         self.training_executor: ProcessPoolExecutor | None = None
@@ -514,7 +518,7 @@ class TradingOrchestrator:
                 buf = self.bars.setdefault(bar.symbol, deque(maxlen=BAR_BUFFER))
                 if not buf or bar.timestamp > buf[-1].timestamp:
                     buf.append(bar)
-                await self._evaluate_symbol_on_bar_close(bar, now_sec)
+                    await self._evaluate_symbol_on_bar_close(bar, now_sec)
 
         # 5b. Auto-train ML once startup backfill finishes streaming (or enough live bars accumulate)
         self._maybe_trigger_auto_warmup()
@@ -569,6 +573,7 @@ class TradingOrchestrator:
         t0 = time.perf_counter()
         sym = bar.symbol
         self.scans_count += 1
+        self._set_shared_preview(sym, "NO_SETUP_OR_MARKET_BLOCK")
         all_bars = list(self.bars.get(sym, ()))
         bar_list = all_bars[-SIGNAL_BARS:]
         if len(bar_list) < 40:
@@ -605,6 +610,8 @@ class TradingOrchestrator:
         self.ichi_scores[sym] = ichi_m15
         prev_day = prev_day_range(all_bars)
         mkt = {"prev_day": prev_day, "htf_m15": htf[0], "htf_h1": htf[1]}
+
+        self._evaluate_shared_preview(sym, all_bars, spec, tick, now_sec, htf, ichi_m15, prev_day)
 
         signals = self.suite.scan_all(sym, bar_list, assess.indicators, assess.regime, context=mkt)
 
@@ -715,16 +722,108 @@ class TradingOrchestrator:
             return
         await self._finalize_entry(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align,
                                    b_weight, spread_pts, lat_ms, entry_features=entry_features,
-                                   learning_context=learning_context)
+                                   learning_context=learning_context, comparison_only=True)
+
+    def _set_shared_preview(self, sym: str, reason: str, **fields) -> None:
+        self.shared_previews[sym] = {"action": "no_trade", "reason": reason, "scores": {},
+                                    "timestamp_ms": utc_now_ms(), "execution_allowed": False, **fields}
+
+    def shared_preview_view(self, sym: str) -> dict:
+        context = self.shared_preview_context
+        if self.shared_preview_model is None or not self.shared_preview_model.trained:
+            return {"action": "no_trade", "reason": "SHARED_MODEL_UNAVAILABLE", "scores": {},
+                    "execution_allowed": False}
+        if context.get("config_hash") != fingerprint(self.config.model_dump(mode="json")):
+            return {"action": "no_trade", "reason": "CONFIG_CHANGED", "scores": {}, "execution_allowed": False}
+        if self.risk.killed or self.risk.paused:
+            return {"action": "no_trade", "reason": "RISK_LOCKED", "scores": {}, "execution_allowed": False}
+        result = self.shared_previews.get(sym)
+        if result is None or utc_now_ms() - result["timestamp_ms"] > 120_000:
+            return {"action": "no_trade", "reason": "NO_FRESH_DECISION", "scores": {}, "execution_allowed": False}
+        return result
+
+    def _evaluate_shared_preview(self, sym, bars, spec, tick, now_sec, htf, ichi, prev_day) -> None:
+        """Read-only research decision using the same plans/features as paired replay.
+        Never queues commands, and never creates or modifies a broker position.
+        """
+        model, ctx = self.shared_preview_model, self.shared_preview_context
+        def reject(reason):
+            self._set_shared_preview(sym, reason)
+        if model is None or not model.trained:
+            return reject("SHARED_MODEL_UNAVAILABLE")
+        if ctx.get("config_hash") != fingerprint(self.config.model_dump(mode="json")):
+            return reject("CONFIG_CHANGED")
+        if ctx.get("specs", {}).get(sym) != spec.model_dump(mode="json"):
+            return reject("BROKER_SPEC_CHANGED")
+        if self.server_offset_sec != ctx.get("server_offset_sec"):
+            return reject("SERVER_OFFSET_CHANGED")
+        if self.risk.killed or self.risk.paused:
+            return reject("RISK_LOCKED")
+        if not bars or tick is None or tick.symbol != sym:
+            return reject("NO_MARKET_DATA")
+        decision = bars[-1].timestamp + 60 - self.server_offset_sec
+        age_ms = utc_now_ms() - tick.timestamp_ms
+        if not -2000 <= age_ms <= 6000 or not 0 <= now_sec - decision <= 120:
+            return reject("STALE_MARKET_DATA")
+        if decision < ctx["not_before"]:
+            return reject("RESEARCH_WINDOW_OVERLAP")
+        if not all(math.isfinite(v) for v in (tick.bid, tick.ask, tick.spread_points)) or not 0 < tick.bid <= tick.ask:
+            return reject("INVALID_QUOTE")
+        if len(bars) < 49 or any(a.timestamp >= b.timestamp for a, b in zip(bars, bars[1:])):
+            return reject("INVALID_BAR_CONTEXT")
+        costs = self.paper_costs(sym)
+        comm = spec.commission_per_lot if self.config.paper.commission_per_lot is None else self.config.paper.commission_per_lot
+        slip = ctx["slippage_points"] if self.config.paper.slippage_points is None else self.config.paper.slippage_points
+        if not math.isclose(costs["commission_per_lot"], comm, abs_tol=1e-9):
+            return reject("BROKER_COST_CHANGED")
+        if costs["slippage_source"] != "default" and not math.isclose(costs["slippage_points"], slip, abs_tol=1e-9):
+            return reject("BROKER_COST_CHANGED")
+        bt = self.optimizer.backtester
+        if bt.initial_equity != ctx["reference_equity"]:
+            return reject("REFERENCE_EQUITY_CHANGED")
+        i = len(bars) - 1
+        setup = bt._scan_setup(sym, bars, i, self.config, spec, self.suite,
+                               {i: htf[0]}, {i: htf[1]}, {i: ichi}, {i: prev_day})
+        if setup is None:
+            return reject("NO_ELIGIBLE_SETUP")
+        sig, assess, spread, _, _, base = setup
+        if abs((tick.ask - tick.bid) - spread) > spec.point:
+            return reject("SPREAD_CHANGED")
+        verdict = self.risk.evaluate_entry(signal=sig, account=self.account, open_positions=self.open_positions,
+            spec=spec, spread_points=tick.spread_points, ml_probability=.5, bandit_weight=.25,
+            now_ts=now_sec, commission_per_lot=comm)
+        if not verdict.approved:
+            return reject(verdict.reason_code)
+        sign = 1.0 if sig.side == Side.BUY else -1.0
+        filt = self._entry_filter({"htf_m15": alignment(sign, htf[0]), "htf_h1": alignment(sign, htf[1]),
+                                   "session": session_of(bars[-1].timestamp, self.server_offset_sec),
+                                   "ichi_m15": int(ichi * sign)},
+                                  strategy_id=sig.strategy_id, regime=assess.regime.value)
+        if filt.code:
+            return reject(filt.code)
+        candidates = bt.style_candidates(sig, assess.indicators.atr14, base, tick.bid, tick.ask,
+                                         spread, spec, self.config, comm, slip)
+        if not candidates:
+            return reject("PAIR_INFEASIBLE")
+        if any(c["planned_loss"] > self.account.equity * self.config.risk.max_risk_pct / 100 for c in candidates):
+            return reject("ACTUAL_ACCOUNT_RISK_CAP")
+        result = predict_style_action(model, candidates)
+        self._set_shared_preview(sym, result["reason"], action=result["action"], scores=result["scores"],
+                                 model_dataset_id=model.dataset_id, strategy_id=sig.strategy_id,
+                                 side=sig.side.value, decision_time_utc=decision, reference_equity=bt.initial_equity)
 
     async def _finalize_entry(
         self, sym: str, best_sig: Any, risk_dec: Any, assess: Any, spec: SymbolSpec,
         ml_prob: float, dl_align: float, b_weight: float, spread_pts: float, lat_ms: float, note: str = "",
         *, entry_features: list[float] | None = None, learning_context: dict | None = None,
+        comparison_only: bool = False,
     ) -> None:
         tick = self.ticks.get(sym)
         if self.config.paper.enabled:
             await self._open_paper_position(sym, best_sig, risk_dec, assess, spec, ml_prob, dl_align, spread_pts, books=VETOED_BOOKS, entry_features=entry_features, learning_context=learning_context)
+        # The automatic scanner is comparison-only until the joint policy passes portfolio validation.
+        if comparison_only:
+            return
         # In SHADOW_ONLY mode, log & skip real MT5 dispatch
         if self.config.app.trading_mode == TradingMode.SHADOW_ONLY:
             await self._log_decision(
@@ -1602,6 +1701,11 @@ class TradingOrchestrator:
             cutoff = self.optimizer.train_cutoff(bars_map) - offset
             paired_summary = None
             shared_report = None
+            preview_candidate = None
+            if research and not dry_run:
+                self.shared_preview_model = None
+                self.shared_preview_context = {}
+                self.shared_previews.clear()
             if research:
                 self.training_phase = "paired_replay"
                 paired = await self._training_compute(
@@ -1643,6 +1747,14 @@ class TradingOrchestrator:
                                 Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl")
                             shared_report["artifact_saved"] = True
                             shared_report["artifact_id"] = artifact_id
+                            preview_candidate = (shared_model, {
+                                "config_hash": fingerprint(paired["config"]),
+                                "specs": {s: row["spec"] for s, row in paired["input"].items()},
+                                "server_offset_sec": paired["server_offset_sec"],
+                                "reference_equity": paired["reference_equity"],
+                                "slippage_points": paired["slippage_points_default"],
+                                "not_before": gate_end,
+                            })
                 else:
                     shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
                                      "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
@@ -1745,6 +1857,8 @@ class TradingOrchestrator:
                         await self.db.set_kv("last_research_audit", audit, utc_now_ms())
                     self.last_research_audit = audit
                 result["audit"] = audit
+                if preview_candidate is not None and not dry_run and persist_audit:
+                    self.shared_preview_model, self.shared_preview_context = preview_candidate
             if candidate is not None:
                 await self._log_decision(DecisionEvent(
                     symbol="EVOLUTION", category="EVOLUTION", tag=f"WFO {candidate.status}",
@@ -1965,12 +2079,17 @@ class TradingOrchestrator:
 
     def entry_block_reason(self) -> str | None:
         """Final, non-tunable gate checked right before any OPEN command leaves for MT5."""
-        return entry_block_reason(
+        reason = entry_block_reason(
             mode=self.config.app.trading_mode,
             account_is_demo=self.account.is_demo,
             allow_live_trading=self.env.allow_live_trading,
             killed=self.risk.killed,
         )
+        if reason:
+            return reason
+        if self.config.app.trading_mode == TradingMode.MT5_LIVE or not self.account.is_demo:
+            return "V3_PORTFOLIO_VALIDATION_REQUIRED"
+        return None
 
     def release_kill_switch(self) -> None:
         """Clear the kill lock. The engine stays PAUSED until the operator resumes it."""

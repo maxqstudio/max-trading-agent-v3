@@ -77,7 +77,7 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
       <div className="cockpit-card rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-bold">Brain Inspector (ML)</h2>
-          <p className="text-xs text-[#8A9BB5]">Calibrated Meta-Labeler</p>
+          <p className="text-xs text-[#8A9BB5]">Shared expected-return preview · legacy classifier comparison</p>
         </div>
         <select
           value={sym}
@@ -90,10 +90,25 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
         </select>
       </div>
 
+      <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+        <h3 className="font-bold uppercase tracking-wider">Deterministic orchestrator — research preview</h3>
+        <p className="mono">Decision: <b>{data?.shared_preview ? human(data.shared_preview.action) : '—'}</b> · {data?.shared_preview ? human(data.shared_preview.reason) : 'Awaiting data'}</p>
+        <div className="grid grid-cols-2 gap-2">
+          {['normal', 'hitrun'].map(style => {
+            const score = data?.shared_preview?.scores?.[style];
+            return <div key={style} className="cockpit-sub rounded p-2 space-y-1">
+              <b>{style === 'normal' ? 'Normal' : 'Fixed Hit & Run'}</b>
+              <p className="mono">Expected R: {score ? score.expected_r.toFixed(4) : '—'}</p>
+              <p className="mono">Expected money: {score ? score.expected_money.toFixed(4) : '—'}</p>
+            </div>;
+          })}
+        </div>
+        <p className="text-[#8A9BB5]">Reference-equity estimates, not execution instructions. Automatic entries are disabled until portfolio validation.</p>
+      </div>
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
         <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider">ML Pillar: Calibrated HistGradientBoosting</h3>
+            <h3 className="text-xs font-bold uppercase tracking-wider">Legacy comparison: Calibrated HistGradientBoosting</h3>
             <span className="mono text-xs text-[#8A9BB5]">
               Brier: <b className="text-white">{data?.ml_diagnostics?.trained ? data.ml_diagnostics.brier_score : '—'}</b> • Cutoff: <b className="text-[#F59E0B]">{data?.ml_min_probability ?? 0.56}</b>
             </span>

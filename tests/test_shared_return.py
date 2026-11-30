@@ -115,3 +115,35 @@ def test_predict_rejects_legacy_width_and_nonfinite():
         x[0, 0] = np.nan
         with pytest.raises(ValueError, match="schema"):
             model.predict(x)
+
+
+@pytest.mark.parametrize("predictions,expected", [
+    ([.2, .9], "normal"),   # 10 expected money vs 1.8
+    ([-.1, .3], "hitrun"),
+    ([.05, .05], "no_trade"),
+    ([.01, -.1], "no_trade"),
+    ([float("nan"), .8], "no_trade"),
+    ([float("inf"), .8], "no_trade"),
+])
+def test_deterministic_policy_uses_expected_money_and_abstains(predictions, expected):
+    from backend.evolution.meta_labeler import choose_style
+    candidates = [{"style": "normal", "planned_loss": 50.},
+                  {"style": "hitrun", "planned_loss": 2.}]
+    result = choose_style(predictions, candidates)
+    assert result["action"] == expected
+    assert choose_style(predictions[::-1], candidates[::-1])["action"] == expected
+
+
+def test_policy_tie_is_normal_and_invalid_inputs_fail_closed():
+    from backend.evolution.meta_labeler import choose_style, predict_style_action
+    rows = [{"style": "hitrun", "planned_loss": 2.},
+            {"style": "normal", "planned_loss": 2.}]
+    assert choose_style([.2, .2], rows)["action"] == "normal"
+    assert choose_style([.2, .2], [rows[0], rows[0]])["action"] == "no_trade"
+    assert choose_style([.2, .2], [{**rows[0], "planned_loss": 0}, rows[1]])["action"] == "no_trade"
+    assert predict_style_action(None, rows)["reason"] == "SHARED_MODEL_UNAVAILABLE"
+    class Broken:
+        trained = True
+        def predict(self, features):
+            raise ValueError("bad inference")
+    assert predict_style_action(Broken(), [{**r, "features": []} for r in rows])["reason"] == "MODEL_PREDICTION_FAILED"

@@ -298,6 +298,46 @@ class SharedReturnModel:
         tmp.replace(p)
 
 
+def choose_style(predictions, candidates) -> dict:
+    """Same deterministic policy for offline holdout and live research preview.
+    Candidates contain only information available before an outcome occurs.
+    """
+    fallback = {"action": "no_trade", "reason": "INVALID_CANDIDATES", "scores": {}}
+    try:
+        values = np.asarray(predictions, dtype=float)
+        if len(candidates) != 2 or values.shape != (2,) or not np.isfinite(values).all():
+            return fallback
+        if {c["style"] for c in candidates} != {"normal", "hitrun"}:
+            return fallback
+        scores = {}
+        for p, candidate in zip(values, candidates):
+            loss = float(candidate["planned_loss"])
+            if not math.isfinite(loss) or loss <= 0:
+                return fallback
+            money = float(p) * loss
+            if not math.isfinite(money):
+                return fallback
+            scores[candidate["style"]] = {"expected_r": float(p), "expected_money": money,
+                                          "planned_loss": loss, "eligible": bool(p > STYLE_MIN_EXPECTED_R)}
+        eligible = [(s, v) for s, v in scores.items() if v["eligible"]]
+        if not eligible:
+            return {"action": "no_trade", "reason": "BELOW_EXPECTED_R", "scores": scores}
+        style, _ = max(eligible, key=lambda item: (item[1]["expected_money"], item[0] == "normal"))
+        return {"action": style, "reason": "POSITIVE_EXPECTED_RETURN", "scores": scores}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def predict_style_action(model, candidates) -> dict:
+    if model is None or not model.trained:
+        return {"action": "no_trade", "reason": "SHARED_MODEL_UNAVAILABLE", "scores": {}}
+    try:
+        return choose_style(model.predict([c["features"] for c in candidates]), candidates)
+    except Exception:
+        # An invalid or failed model may never yield a trade action.
+        return {"action": "no_trade", "reason": "MODEL_PREDICTION_FAILED", "scores": {}}
+
+
 def evaluate_shared_return(model: SharedReturnModel, pairs: list[list[dict]], equity: float) -> dict:
     if not pairs:
         return {"pairs": 0, "by_style": {}, "policy": None}
@@ -316,15 +356,12 @@ def evaluate_shared_return(model: SharedReturnModel, pairs: list[list[dict]], eq
     realized = []
     picks = {"normal": 0, "hitrun": 0, "no_trade": 0}
     for i, pair in enumerate(pairs):
-        choices = [(float(predictions[2*i+j]) * row["planned_loss"], row["style"], row)
-                   for j, row in enumerate(pair) if predictions[2*i+j] > STYLE_MIN_EXPECTED_R]
-        if choices:
-            _, style, selected = max(choices, key=lambda item: (item[0], item[1] == "normal"))
-            picks[style] += 1
-            realized.append(float(selected["net_money"]))
-        else:
-            picks["no_trade"] += 1
-            realized.append(0.0)
+        decision = choose_style(predictions[2*i:2*i+2],
+                                [{"style": row["style"], "planned_loss": row["planned_loss"]} for row in pair])
+        style = decision["action"]
+        picks[style] += 1
+        realized.append(next(float(r["net_money"]) for r in pair if r["style"] == style)
+                        if style != "no_trade" else 0.0)
     return {"pairs": len(pairs), "by_style": by_style,
             "policy": {**picks, "mean_net_money_per_opportunity": float(np.mean(realized)),
                        "mean_account_return_per_opportunity": float(np.mean(realized)/equity),

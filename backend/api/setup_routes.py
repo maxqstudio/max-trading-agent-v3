@@ -72,7 +72,7 @@ def register_setup_routes(api: APIRouter, orch: TradingOrchestrator, env_path: s
             "trading_mode": orch.config.app.trading_mode.value,
             "live_trading_enabled": orch.env.allow_live_trading,
             "entry_block_reason": orch.entry_block_reason(),
-            "how_to_enable_live": "Set ALLOW_LIVE_TRADING=true in .env by hand and restart. It cannot be changed here.",
+            "how_to_enable_live": "Locked during V3 portfolio validation, regardless of the environment flag.",
         }
 
     @api.get("/setup")

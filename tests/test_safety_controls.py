@@ -217,3 +217,34 @@ def test_websocket_requires_token(tmp_path: Path) -> None:
             ws.receive_json()
     with c.websocket_connect(f"/ws/live?token={CONTROL}") as ws:
         assert "trading_mode" in ws.receive_json()
+
+
+def test_v3_validation_lock_blocks_real_money_even_with_env_permission(tmp_path):
+    orch = _orch(tmp_path, TradingMode.MT5_LIVE, allow_live_trading=True)
+    orch.account.is_demo = False
+    assert orch.entry_block_reason() == "V3_PORTFOLIO_VALIDATION_REQUIRED"
+    sim = SimulatedMT5Bridge(symbols=orch.config.instruments.symbols, seed=7)
+    req = sim.step_and_build_sync(close_bar_every=100)
+    req.account.is_demo = False
+    orch.order_sm.enqueue(OrderCommand(action=OrderAction.OPEN, symbol="XAUUSD", side=Side.BUY,
+                                      volume=.01, sl=1., tp=2., expires_at_ms=10**15))
+    orch.order_sm.enqueue(OrderCommand(action=OrderAction.CLOSE, symbol="XAUUSD", ticket=123,
+                                      expires_at_ms=10**15))
+    result = asyncio.run(orch.handle_bridge_sync(req))
+    assert OrderAction.OPEN not in [c.action for c in result.commands]
+    assert OrderAction.CLOSE in [c.action for c in result.commands]
+
+
+def test_shared_preview_starts_unavailable_and_scanner_comparison_cannot_queue(tmp_path):
+    from types import SimpleNamespace
+    from backend.core.models import MarketRegime, TickSnapshot
+    orch = _orch(tmp_path, TradingMode.MT5_DEMO)
+    assert orch.shared_preview_view("XAUUSD")["action"] == "no_trade"
+    assert not orch.shared_preview_view("XAUUSD")["execution_allowed"]
+    orch.config.paper.enabled = False
+    orch.ticks["XAUUSD"] = TickSnapshot(symbol="XAUUSD", bid=2650., ask=2650.1, spread_points=10)
+    sig = SimpleNamespace(side=Side.BUY, strategy_id="s", atr=1., entry_price=2650.1, reason="r")
+    risk = SimpleNamespace(volume=.1, adjusted_sl=2645., adjusted_tp=2660.)
+    asyncio.run(orch._finalize_entry("XAUUSD", sig, risk, SimpleNamespace(regime=MarketRegime.RANGING),
+                orch.specs["XAUUSD"], .9, 0., .25, 10., 1., comparison_only=True))
+    assert not orch.order_sm._orders

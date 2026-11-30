@@ -53,9 +53,9 @@ export const SetupView: React.FC<{ onToast: (msg: string) => void }> = ({ onToas
           <div className="cockpit-card rounded-lg p-3.5 space-y-2">
             <h3 className="font-bold uppercase tracking-wider">Safety</h3>
             <Row k="Current mode" v={human(setup.safety.trading_mode)} />
-            <Row k="Real money" v={setup.safety.live_trading_enabled ? 'ALLOWED in .env' : 'LOCKED'} ok={!setup.safety.live_trading_enabled} />
+            <Row k="Real money" v="LOCKED — VALIDATION" ok={false} />
             <p className="text-[#8A9BB5]">
-              Real money cannot be unlocked from this page. To do it, set ALLOW_LIVE_TRADING=true in the .env file by hand and restart.
+              {setup.safety.how_to_enable_live}
             </p>
           </div>
         </div>

@@ -396,6 +396,37 @@ class CausalBacktester:
                         sl = candidate
         return None
 
+    def style_candidates(self, sig, atr, base_features, bid, ask, spread, spec, config, comm, slip_points):
+        """Construct the two pre-outcome plans/features identically in research and preview."""
+        if (not math.isfinite(atr) or atr <= 0 or not math.isfinite(spread) or spread < 0
+                or spec.tick_size <= 0 or not math.isfinite(self.initial_equity) or self.initial_equity <= 0):
+            return []
+        base = np.asarray(base_features, dtype=float)
+        if base.shape != (len(META_FEATURE_NAMES),) or not np.isfinite(base).all():
+            return []
+        budget = self.initial_equity * min(config.risk.risk_per_trade_pct, config.risk.max_risk_pct) / 100
+        normal = self._normal_research_plan(sig, bid, ask, spec, config, comm, slip_points, budget)
+        h = config.paper.hit_run
+        fixed = plan_fixed_bracket(side=sig.side, bid=bid, ask=ask, spec=spec,
+            sl_money=h.fixed_sl_money, tp_money=h.fixed_tp_money, commission_per_lot=comm,
+            slippage_points=slip_points, authorized_risk_money=min(budget, normal.estimated_loss) if normal else budget,
+            max_cost_to_risk_ratio=config.risk.max_cost_to_risk_ratio, paper=True)
+        if normal is None or fixed is None:
+            return []
+        rows = []
+        atr = max(atr, spec.tick_size)
+        for style, plan in (("normal", normal), ("hitrun", fixed)):
+            friction = ((spread + 2 * slip_points * spec.point) / spec.tick_size * spec.tick_value + comm) * plan.volume
+            features = np.concatenate((base[:20], base[24:], [
+                float(style == "hitrun"), plan.risk_dist / atr, abs(plan.tp - plan.entry) / atr,
+                plan.estimated_loss / self.initial_equity, friction / plan.estimated_loss,
+            ]))
+            if not np.isfinite(features).all():
+                return []
+            rows.append({"style": style, "plan": plan, "planned_loss": plan.estimated_loss,
+                         "features": features.tolist()})
+        return rows
+
     def collect_style_pairs(self, bars_by_symbol, config, specs, *, cutoff_utc, start_utc=None):
         """Same V2 scanner, two independent outcomes, one immutable research dataset.
 
@@ -423,7 +454,6 @@ class CausalBacktester:
             ichi, days = ichimoku.htf_score_series(bars, 15), prev_day_series(bars)
             comm = spec.commission_per_lot if config.paper.commission_per_lot is None else config.paper.commission_per_lot
             slip_points = self.slippage_points if config.paper.slippage_points is None else config.paper.slippage_points
-            budget = self.initial_equity * min(config.risk.risk_per_trade_pct, config.risk.max_risk_pct) / 100
             for i in range(48, len(bars) - 1):
                 if start_utc is not None and bars[i].timestamp + 60 - self.server_offset_sec < start_utc:
                     continue
@@ -437,36 +467,25 @@ class CausalBacktester:
                     counts["censored"] += 1
                     continue
                 bid, ask = fill.open, fill.open + spread
-                normal = self._normal_research_plan(sig, bid, ask, spec, config, comm, slip_points, budget)
-                h = config.paper.hit_run
-                fixed = plan_fixed_bracket(side=sig.side, bid=bid, ask=ask, spec=spec,
-                    sl_money=h.fixed_sl_money, tp_money=h.fixed_tp_money, commission_per_lot=comm,
-                    slippage_points=slip_points, authorized_risk_money=min(budget, normal.estimated_loss) if normal else budget,
-                    max_cost_to_risk_ratio=config.risk.max_cost_to_risk_ratio, paper=True)
-                if normal is None or fixed is None:
+                candidates = self.style_candidates(sig, assess.indicators.atr14, base_features,
+                                                   bid, ask, spread, spec, config, comm, slip_points)
+                if not candidates:
                     counts["infeasible"] += 1
                     continue
                 decision = bars[i].timestamp + 60 - self.server_offset_sec
                 oid = opportunity_id(symbol, sig.strategy_id, sig.side.value, decision)
                 pair = []
-                for style, plan in (("normal", normal), ("hitrun", fixed)):
+                for candidate in candidates:
+                    style, plan = candidate["style"], candidate["plan"]
                     outcome = self._paired_outcome(bars, i + 1, sig, plan, spec, config, comm, slip_points, style, cutoff_utc)
                     if outcome is None:
-                        break
-                    atr = max(assess.indicators.atr14, spec.tick_size)
-                    friction = ((spread + 2 * slip_points * spec.point) / spec.tick_size * spec.tick_value + comm) * plan.volume
-                    features = np.concatenate((base_features[:20], base_features[24:], [
-                        float(style == "hitrun"), plan.risk_dist / atr, abs(plan.tp - plan.entry) / atr,
-                        plan.estimated_loss / self.initial_equity, friction / plan.estimated_loss,
-                    ]))
-                    if not np.isfinite(features).all():
                         break
                     pair.append({"opportunity_id": oid, "symbol": symbol, "strategy_id": sig.strategy_id,
                                  "side": sig.side.value, "style": style, "decision_time_utc": decision,
                                  "open_time_utc": fill.timestamp - self.server_offset_sec,
                                  "entry": plan.entry, "sl": plan.sl, "tp": plan.tp, "volume": plan.volume,
                                  "planned_loss": plan.estimated_loss, "commission": comm * plan.volume,
-                                 "features": features.tolist(), **outcome})
+                                 "features": candidate["features"], **outcome})
                 if len(pair) == 2:
                     rows.extend(pair)
                     counts["complete_pairs"] += 1
