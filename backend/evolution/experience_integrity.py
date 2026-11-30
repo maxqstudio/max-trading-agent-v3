@@ -8,20 +8,37 @@ from typing import Any
 
 import numpy as np
 
-from backend.features.dataset import META_FEATURE_NAMES
+from backend.features.dataset import FEATURE_SCHEMA_VERSION, META_FEATURE_NAMES
 
 
 def fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-FEATURE_SCHEMA = "meta-v3-ml-only:" + fingerprint(META_FEATURE_NAMES)[:16]
+FEATURE_SCHEMA = f"meta-v3-ml-only:v{FEATURE_SCHEMA_VERSION}:" + fingerprint(META_FEATURE_NAMES)[:16]
 
 # Paired opportunity schema is intentionally incompatible with the legacy binary ML dataset.
 STYLE_FEATURE_NAMES = META_FEATURE_NAMES[:20] + META_FEATURE_NAMES[24:] + [
     "style_hitrun", "planned_sl_atr", "planned_tp_atr", "planned_risk_fraction", "planned_friction_to_loss",
 ]
-STYLE_FEATURE_SCHEMA = "v3-style-pairs-v1:" + fingerprint(STYLE_FEATURE_NAMES)[:16]
+STYLE_FEATURE_SCHEMA = f"v3-style-pairs-v{FEATURE_SCHEMA_VERSION}:" + fingerprint(STYLE_FEATURE_NAMES)[:16]
+
+
+def build_style_features(
+    meta_features, *, style: str, planned_sl_atr: float, planned_tp_atr: float,
+    planned_loss: float, reference_equity: float, friction_to_loss: float,
+) -> list[float]:
+    """Build the shared action-conditioned vector from an immutable pre-outcome entry snapshot."""
+    vector = np.asarray(meta_features, dtype=float)
+    if (style not in ("normal", "hitrun") or vector.shape != (len(META_FEATURE_NAMES),)
+            or not np.isfinite(vector).all()):
+        raise ValueError("Invalid base feature vector for paired style")
+    action = [float(style == "hitrun"), float(planned_sl_atr), float(planned_tp_atr),
+              float(planned_loss) / float(reference_equity), float(friction_to_loss)]
+    result = np.concatenate((vector[:20], vector[24:], action))
+    if not np.isfinite(result).all() or planned_loss <= 0 or reference_equity <= 0:
+        raise ValueError("Invalid paired style entry economics")
+    return result.tolist()
 
 EXPERIENCE_COLUMNS = (
     "exp_id", "source", "book", "symbol", "strategy_id", "regime", "side", "open_time",

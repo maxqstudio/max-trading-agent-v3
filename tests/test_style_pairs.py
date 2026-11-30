@@ -76,3 +76,25 @@ def test_no_future_data_after_cutoff(monkeypatch):
     bars[70] = bars[70].model_copy(update={"high": 3000., "close": 2900.})
     assert collect(monkeypatch, bars, cutoff) == first
     assert all(row["close_time_utc"] < cutoff for row in first["rows"])
+
+
+def test_style_candidate_rejection_names_infeasible_exit_style(monkeypatch):
+    import backend.evolution.backtester as module
+
+    replay = CausalBacktester()
+    signal = TradeSignal(symbol="XAUUSD", strategy_id="liquidity_sweep", side=Side.BUY,
+                         entry_price=2650., sl_price=2645., tp_price=2654.,
+                         atr=1., confidence=.8, regime=MarketRegime.RANGING)
+    monkeypatch.setattr(replay, "_normal_research_plan", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "plan_fixed_bracket", lambda **kwargs: None)
+
+    candidates, rejected = replay.style_candidates_with_rejections(
+        signal, 1.0, np.zeros(len(META_FEATURE_NAMES)), 2650.0, 2650.1, 0.1,
+        DEFAULT_SPECS["XAUUSD"], TradingConfig(), 0.0, 0.0,
+    )
+
+    assert candidates == []
+    assert rejected == {
+        "normal": "NORMAL_PLAN_INFEASIBLE",
+        "hitrun": "FIXED_HITRUN_PLAN_INFEASIBLE",
+    }
