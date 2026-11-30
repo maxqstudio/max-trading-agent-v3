@@ -1600,6 +1600,20 @@ class TradingOrchestrator:
                 await self.experiences.record_replay(replay_trades, replay_x)
 
             cutoff = self.optimizer.train_cutoff(bars_map) - offset
+            paired_summary = None
+            if research:
+                self.training_phase = "paired_replay"
+                paired = await self._training_compute(
+                    self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                    self.specs.copy(), cutoff_utc=cutoff,
+                )
+                if not dry_run:
+                    await self.db.save_learning_dataset(paired)
+                paired_summary = {
+                    "dataset_id": paired["dataset_id"], "feature_schema": paired["feature_schema"],
+                    "cutoff": cutoff, "persisted": not dry_run, **paired["diagnostics"],
+                    "status": "RESEARCH_ONLY",
+                }
             samples = await self.experiences.training_samples(
                 train_cut=cutoff, half_life_days=config.evolution.recency_half_life_days,
                 replay=(replay_trades, replay_x) if dry_run else None,
@@ -1653,6 +1667,7 @@ class TradingOrchestrator:
                 "training_bars": {symbol: len(bars) for symbol, bars in bars_map.items()},
                 "train_cut_utc": cutoff,
                 "learning_dataset": self.experiences.last_dataset,
+                "paired_dataset": paired_summary,
             }
             if research:
                 audit = await self._training_compute(
@@ -1663,6 +1678,15 @@ class TradingOrchestrator:
                 )
                 audit["train_cut_utc"] = cutoff
                 audit["learning_dataset"] = self.experiences.last_dataset
+                audit["paired_dataset"] = paired_summary
+                if paired_summary is not None:
+                    audit["markdown_report"] += (
+                        "\n\n## Paired Normal / Fixed Hit & Run dataset (research only)\n\n"
+                        f"- Dataset: {paired_summary['dataset_id']}\n"
+                        f"- Complete pairs: {paired_summary['complete_pairs']}\n"
+                        f"- Infeasible: {paired_summary['infeasible']}; censored: {paired_summary['censored']}\n"
+                        "- Not consumed by the current binary classifier or used to authorize orders.\n"
+                    )
                 if persist_audit:
                     if not dry_run:
                         await self.db.set_kv("last_research_audit", audit, utc_now_ms())

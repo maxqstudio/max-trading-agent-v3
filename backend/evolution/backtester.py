@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 
 import numpy as np
 
@@ -18,7 +19,7 @@ from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_c
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from backend.evolution.sequence_net import SequenceConvNet
-from backend.evolution.experience_integrity import entry_provenance, fingerprint
+from backend.evolution.experience_integrity import entry_provenance, fingerprint, opportunity_id, STYLE_FEATURE_NAMES, STYLE_FEATURE_SCHEMA
 from backend.features.dataset import META_FEATURE_NAMES, extract_meta_features
 from backend.features import ichimoku
 from backend.features.daylevels import prev_day_series
@@ -26,6 +27,8 @@ from backend.features.structure import structure_context
 from backend.features.htf import alignment, htf_bias_series
 from backend.features.regime import classify_regime
 from backend.risk.manager import DEFAULT_SPECS
+from backend.engine.hitrun_stop import FixedHitRunPlan, plan_fixed_bracket
+from backend.engine.exit_policy import ProfitLock, evaluate, stage_stop
 from backend.strategies.registry import StrategySuite
 
 
@@ -49,6 +52,56 @@ class CausalBacktester:
         self.slippage_points = slippage_points
         self.initial_equity = initial_equity
         self.server_offset_sec = 0  # broker server time minus UTC, for the session features
+
+    def _scan_setup(self, symbol, bars, i, config, spec, suite, m15_bias, h1_bias, ichi_m15, prev_days):
+        max_sp_atr = config.risk.max_spread_atr_ratio
+        # Indicators only look back a few hundred bars (the live engine keeps 600), so a
+        # trailing window keeps each step O(1) instead of re-reading days of history.
+        window = bars[max(0, i + 1 - LOOKBACK_BARS) : i + 1]
+        assess = classify_regime(window)
+        if assess is None:
+            return None
+
+        spread_price = bars[i].spread_points * spec.point
+        if (spread_price / max(assess.indicators.atr14, 1e-9)) > max_sp_atr:
+            return None
+
+        sigs = suite.scan_all(
+            symbol, window, assess.indicators, assess.regime,
+            context={"prev_day": prev_days[i], "htf_m15": m15_bias[i], "htf_h1": h1_bias[i]},
+        )
+        if not sigs:
+            return None
+
+        # Select strongest signal on bar i
+        best_sig = max(sigs, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
+
+        # Mirror live P0 entry guards so ML meta-samples & WFO train on clean setups
+        flt = config.filters
+        if flt.block_breakout_in_ranging and best_sig.strategy_id == "micro_breakout" and assess.regime.value == "RANGING":
+            return None
+        if flt.trend_strategies_require_htf and best_sig.strategy_id in TREND_STRATEGIES:
+            side_sign = 1.0 if best_sig.side == Side.BUY else -1.0
+            bkt = htf_bucket(alignment(side_sign, m15_bias[i]), alignment(side_sign, h1_bias[i]), flt.htf_timeframe)
+            if bkt == "against":
+                return None
+
+        # Mirror live Cost-to-Risk Gate using real symbol commission
+        money_per_px = (spec.tick_value / spec.tick_size) if spec.tick_size > 0 else 0.0
+        comm_px = (spec.commission_per_lot / money_per_px) if money_per_px > 0 else 0.0
+        sig_sl_dist = max(abs(best_sig.entry_price - best_sig.sl_price), assess.indicators.atr14 * 0.5, 1e-12)
+        if config.risk.max_cost_to_risk_ratio > 0 and (spread_price + comm_px) / sig_sl_dist > config.risk.max_cost_to_risk_ratio:
+            return None
+
+        # Legacy feature slots are neutral constants, never model predictions.
+        dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
+        feat_vec = extract_meta_features(
+            best_sig, assess.indicators, spread_price, dl_pred, bars[i].timestamp,
+            htf=(m15_bias[i], h1_bias[i]), server_offset_sec=self.server_offset_sec,
+            structure=structure_context(window, ichi_m15[i], prev_days[i]),
+        )
+
+        return best_sig, assess, spread_price, comm_px, sig_sl_dist, feat_vec
 
     def run(
         self,
@@ -87,57 +140,12 @@ class CausalBacktester:
             prev_days = prev_day_series(bars)
             i = 48
             while i < len(bars) - 2:
-                # Indicators only look back a few hundred bars (the live engine keeps 600), so a
-                # trailing window keeps each step O(1) instead of re-reading days of history.
-                window = bars[max(0, i + 1 - LOOKBACK_BARS) : i + 1]
-                assess = classify_regime(window)
-                if assess is None:
+                setup = self._scan_setup(symbol, bars, i, config, spec, suite, m15_bias, h1_bias, ichi_m15, prev_days)
+                if setup is None:
                     i += 1
                     continue
-
-                spread_price = bars[i].spread_points * spec.point
-                if (spread_price / max(assess.indicators.atr14, 1e-9)) > max_sp_atr:
-                    i += 1
-                    continue
-
-                sigs = suite.scan_all(
-                    symbol, window, assess.indicators, assess.regime,
-                    context={"prev_day": prev_days[i], "htf_m15": m15_bias[i], "htf_h1": h1_bias[i]},
-                )
-                if not sigs:
-                    i += 1
-                    continue
-
-                # Select strongest signal on bar i
-                best_sig = max(sigs, key=lambda s: (s.confidence, s.strategy_id, s.side.value))
-
-                # Mirror live P0 entry guards so ML meta-samples & WFO train on clean setups
-                flt = config.filters
-                if flt.block_breakout_in_ranging and best_sig.strategy_id == "micro_breakout" and assess.regime.value == "RANGING":
-                    i += 1
-                    continue
-                if flt.trend_strategies_require_htf and best_sig.strategy_id in TREND_STRATEGIES:
-                    side_sign = 1.0 if best_sig.side == Side.BUY else -1.0
-                    bkt = htf_bucket(alignment(side_sign, m15_bias[i]), alignment(side_sign, h1_bias[i]), flt.htf_timeframe)
-                    if bkt == "against":
-                        i += 1
-                        continue
-
-                # Mirror live Cost-to-Risk Gate using real symbol commission
-                money_per_px = (spec.tick_value / spec.tick_size) if spec.tick_size > 0 else 0.0
-                comm_px = (spec.commission_per_lot / money_per_px) if money_per_px > 0 else 0.0
-                sig_sl_dist = max(abs(best_sig.entry_price - best_sig.sl_price), assess.indicators.atr14 * 0.5, 1e-12)
-                if (spread_price + comm_px) / sig_sl_dist > config.risk.max_cost_to_risk_ratio:
-                    i += 1
-                    continue
-
-                # Legacy feature slots are neutral constants, never model predictions.
+                best_sig, assess, spread_price, comm_px, sig_sl_dist, feat_vec = setup
                 dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
-                feat_vec = extract_meta_features(
-                    best_sig, assess.indicators, spread_price, dl_pred, bars[i].timestamp,
-                    htf=(m15_bias[i], h1_bias[i]), server_offset_sec=self.server_offset_sec,
-                    structure=structure_context(window, ichi_m15[i], prev_days[i]),
-                )
 
                 # ML Meta-Labeler filter (RR-aware EV cutoff; skipped when collecting raw training data)
                 ml_prob = ml_labeler.predict_win_probability(feat_vec) if (ml_labeler and ml_labeler.trained) else 0.62
@@ -285,6 +293,194 @@ class CausalBacktester:
         x_arr = np.stack(meta_x, axis=0) if meta_x else np.empty((0, len(META_FEATURE_NAMES)), dtype=np.float64)
         y_arr = np.array(meta_y, dtype=np.int64) if meta_y else np.empty((0,), dtype=np.int64)
         return metrics, trades, (x_arr, y_arr)
+
+
+    def _normal_research_plan(self, sig, bid, ask, spec, config, commission, slip_points, budget):
+        """Price and size a Normal bracket from the same next-open quote as fixed Hit & Run."""
+        vals = (bid, ask, spec.tick_size, spec.tick_value, spec.volume_min, spec.volume_step,
+                spec.volume_max, spec.point, budget, commission, slip_points, sig.sl_price,
+                sig.tp_price, sig.entry_price)
+        if not all(math.isfinite(v) for v in vals) or min(vals[:9]) <= 0 or min(vals[9:]) < 0:
+            return None
+        if bid > ask or spec.volume_min > spec.volume_max or min(spec.stops_level, spec.freeze_level) < 0:
+            return None
+        d = lambda x: Decimal(str(x))
+        tick, point = d(spec.tick_size), d(spec.point)
+        sign = 1 if sig.side == Side.BUY else -1
+        slip = d(slip_points) * point
+        entry = d(ask if sign == 1 else bid) + sign * slip
+        entry = (entry / tick).to_integral_value(rounding=ROUND_CEILING if sign == 1 else ROUND_FLOOR) * tick
+        spread = d(ask) - d(bid)
+        minimum = max(d(max(spec.stops_level, spec.freeze_level)) * point + spread, tick)
+        distance = max(sign * (entry - d(sig.sl_price)), minimum)
+        risk_ticks = (distance / tick).to_integral_value(rounding=ROUND_CEILING)
+        reward = max(sign * (d(sig.tp_price) - d(sig.entry_price)), risk_ticks * tick * d(config.risk.min_rr_ratio))
+        reward_ticks = (reward / tick).to_integral_value(rounding=ROUND_CEILING)
+        sl, tp = entry - sign * risk_ticks * tick, entry + sign * reward_ticks * tick
+        if min(entry, sl, tp) <= 0 or any(d(round(float(v), spec.digits)) != v for v in (entry, sl, tp)):
+            return None
+        risk_per_lot = risk_ticks * d(spec.tick_value)
+        friction_per_lot = (spread + 2 * slip) / tick * d(spec.tick_value) + d(commission)
+        ratio = config.risk.max_cost_to_risk_ratio
+        if ratio > 0 and friction_per_lot / risk_per_lot > d(ratio):
+            return None
+        loss_per_lot = risk_per_lot + slip / tick * d(spec.tick_value) + d(commission)
+        step = d(spec.volume_step)
+        volume = (min(d(spec.volume_max), d(budget) / loss_per_lot) / step).to_integral_value(rounding=ROUND_FLOOR) * step
+        if volume < d(spec.volume_min):
+            return None
+        return FixedHitRunPlan(float(entry), float(sl), float(tp), float(volume),
+                               float(risk_ticks * tick), float(volume * loss_per_lot))
+
+    def _paired_outcome(self, bars, start, sig, plan, spec, config, commission, slip_points, style, cutoff):
+        """Independent hypothetical position. Missing observations or unfinished bracket censor the label."""
+        sign = 1 if sig.side == Side.BUY else -1
+        sl, tp, entry = plan.sl, plan.tp, plan.entry
+        slip = slip_points * spec.point
+        peak = mae = 0.0
+        reason = None
+        ex = config.exits
+        lock = ProfitLock(ex.be_at_r, ex.be_offset_r, ex.trail_start_r, ex.trail_dist_r)
+        max_bars = max(1, config.paper.max_hold_min)
+        # Fixed positions never time-exit. Bounded research observation is censoring, not an exit.
+        for j in range(start, min(len(bars), start + max_bars)):
+            b, prev = bars[j], bars[j - 1]
+            if b.timestamp != prev.timestamp + 60 or b.timestamp + 60 - self.server_offset_sec >= cutoff:
+                return None
+            spread = prev.spread_points * spec.point
+            if not all(math.isfinite(v) for v in (b.open, b.high, b.low, b.close, spread)) or spread < 0:
+                return None
+            if not 0 < b.low <= min(b.open, b.close) <= max(b.open, b.close) <= b.high:
+                return None
+            shift = spread if sign == -1 else 0.0
+            opening, high, low, close = (v + shift for v in (b.open, b.high, b.low, b.close))
+            adverse, favorable = (low, high) if sign == 1 else (high, low)
+            # Gap stop at first observed open; TP is capped at the bracket, never rewarded for gaps.
+            if sign * (opening - sl) <= 0:
+                exit_px, reason = opening - sign * slip, "SL" if sl == plan.sl else "LOCK"
+            elif sign * (opening - tp) >= 0:
+                exit_px, reason = tp - sign * slip, "TP"
+            elif sign * (adverse - sl) <= 0:
+                exit_px, reason = sl - sign * slip, "SL" if sl == plan.sl else "LOCK"
+            elif sign * (favorable - tp) >= 0:
+                exit_px, reason = tp - sign * slip, "TP"
+            elif style == "normal" and j == start + max_bars - 1:
+                exit_px, reason = close - sign * slip, "TIME_EXPIRY"
+            if reason:
+                money = sign * (exit_px - entry) / spec.tick_size * spec.tick_value * plan.volume - commission * plan.volume
+                return {"close_time_utc": b.timestamp + 60 - self.server_offset_sec,
+                        "exit_price": round(exit_px, spec.digits), "exit_reason": reason,
+                        "net_money": round(money, 8), "net_r": round(money / plan.estimated_loss, 8)}
+            # Update Normal only after the full bar; changes become active on the next bar.
+            if style == "normal":
+                peak = max(peak, sign * (favorable - entry) / plan.risk_dist)
+                comm_px = commission * spec.tick_size / spec.tick_value
+                action, candidate = evaluate(lock, side=sig.side, entry=entry, risk=plan.risk_dist,
+                                              price=close, peak_r=peak, sl=sl, spread_px=spread, commission_px=comm_px)
+                stages = [v for v in (getattr(sig, "tp_stages", None) or []) if min(entry, tp) < v < max(entry, tp)]
+                staged = stage_stop(side=sig.side, entry=entry, stages=stages,
+                                    peak_price=entry + sign * peak * plan.risk_dist,
+                                    sl=candidate if action == "MOVE_SL" else sl, cost_px=spread + comm_px)
+                if staged is not None:
+                    candidate = staged
+                    action = "MOVE_SL"
+                if action == "MOVE_SL":
+                    # No new stop beyond the known close or inside the broker freeze/stop distance.
+                    minimum = max(spec.stops_level, spec.freeze_level) * spec.point
+                    boundary = close - sign * max(minimum, spec.tick_size)
+                    candidate = min(candidate, boundary) if sign == 1 else max(candidate, boundary)
+                    tick = Decimal(str(spec.tick_size))
+                    candidate = float((Decimal(str(candidate)) / tick).to_integral_value(
+                        rounding=ROUND_FLOOR if sign == 1 else ROUND_CEILING) * tick)
+                    if sign * (candidate - sl) > 0:
+                        sl = candidate
+        return None
+
+    def collect_style_pairs(self, bars_by_symbol, config, specs, *, cutoff_utc):
+        """Same V2 scanner, two independent outcomes, one immutable research dataset.
+
+        Opportunity study only: fixed reference equity; no claim of executable portfolio results.
+        All labels must be known strictly before the cutoff. No historical model prediction is used.
+        """
+        rows = []
+        counts = {"setups": 0, "infeasible": 0, "censored": 0, "complete_pairs": 0}
+        provenance = {}
+        for symbol in sorted(bars_by_symbol):
+            spec = specs.get(symbol)
+            if spec is None:
+                continue
+            bars = [b for b in bars_by_symbol[symbol] if b.timestamp + 60 - self.server_offset_sec < cutoff_utc]
+            if len(bars) < 60:
+                continue
+            if any(b.symbol != symbol or b.timeframe != "M1" for b in bars) or any(
+                a.timestamp >= b.timestamp for a, b in zip(bars, bars[1:])
+            ):
+                raise ValueError("Paired replay requires ordered, unique M1 bars per symbol")
+            provenance[symbol] = {"bars": len(bars), "hash": fingerprint([b.model_dump(mode="json") for b in bars]),
+                                  "spec": spec.model_dump(mode="json")}
+            suite = StrategySuite.from_config(config)
+            m15, h1 = htf_bias_series(bars, 15), htf_bias_series(bars, 60)
+            ichi, days = ichimoku.htf_score_series(bars, 15), prev_day_series(bars)
+            comm = spec.commission_per_lot if config.paper.commission_per_lot is None else config.paper.commission_per_lot
+            slip_points = self.slippage_points if config.paper.slippage_points is None else config.paper.slippage_points
+            budget = self.initial_equity * min(config.risk.risk_per_trade_pct, config.risk.max_risk_pct) / 100
+            for i in range(48, len(bars) - 1):
+                setup = self._scan_setup(symbol, bars, i, config, spec, suite, m15, h1, ichi, days)
+                if setup is None:
+                    continue
+                sig, assess, spread, _, _, base_features = setup
+                counts["setups"] += 1
+                fill = bars[i + 1]
+                if fill.timestamp != bars[i].timestamp + 60:
+                    counts["censored"] += 1
+                    continue
+                bid, ask = fill.open, fill.open + spread
+                normal = self._normal_research_plan(sig, bid, ask, spec, config, comm, slip_points, budget)
+                h = config.paper.hit_run
+                fixed = plan_fixed_bracket(side=sig.side, bid=bid, ask=ask, spec=spec,
+                    sl_money=h.fixed_sl_money, tp_money=h.fixed_tp_money, commission_per_lot=comm,
+                    slippage_points=slip_points, authorized_risk_money=min(budget, normal.estimated_loss) if normal else budget,
+                    max_cost_to_risk_ratio=config.risk.max_cost_to_risk_ratio, paper=True)
+                if normal is None or fixed is None:
+                    counts["infeasible"] += 1
+                    continue
+                decision = bars[i].timestamp + 60 - self.server_offset_sec
+                oid = opportunity_id(symbol, sig.strategy_id, sig.side.value, decision)
+                pair = []
+                for style, plan in (("normal", normal), ("hitrun", fixed)):
+                    outcome = self._paired_outcome(bars, i + 1, sig, plan, spec, config, comm, slip_points, style, cutoff_utc)
+                    if outcome is None:
+                        break
+                    atr = max(assess.indicators.atr14, spec.tick_size)
+                    friction = ((spread + 2 * slip_points * spec.point) / spec.tick_size * spec.tick_value + comm) * plan.volume
+                    features = np.concatenate((base_features[:20], base_features[24:], [
+                        float(style == "hitrun"), plan.risk_dist / atr, abs(plan.tp - plan.entry) / atr,
+                        plan.estimated_loss / self.initial_equity, friction / plan.estimated_loss,
+                    ]))
+                    if not np.isfinite(features).all():
+                        break
+                    pair.append({"opportunity_id": oid, "symbol": symbol, "strategy_id": sig.strategy_id,
+                                 "side": sig.side.value, "style": style, "decision_time_utc": decision,
+                                 "open_time_utc": fill.timestamp - self.server_offset_sec,
+                                 "entry": plan.entry, "sl": plan.sl, "tp": plan.tp, "volume": plan.volume,
+                                 "planned_loss": plan.estimated_loss, "commission": comm * plan.volume,
+                                 "features": features.tolist(), **outcome})
+                if len(pair) == 2:
+                    rows.extend(pair)
+                    counts["complete_pairs"] += 1
+                else:
+                    counts["censored"] += 1
+        rows.sort(key=lambda row: (row["decision_time_utc"], row["opportunity_id"], row["style"]))
+        payload = {"feature_schema": STYLE_FEATURE_SCHEMA, "feature_names": STYLE_FEATURE_NAMES,
+                   "cutoff": cutoff_utc, "rows": rows, "diagnostics": counts,
+                   "reference_equity": self.initial_equity, "server_offset_sec": self.server_offset_sec,
+                   "source": "M1_OHLC_PAIRED_RESEARCH", "config": config.model_dump(mode="json"),
+                   "input": provenance, "slippage_points_default": self.slippage_points,
+                   "limitations": ["fixed reference equity; no portfolio simulation", "lagged M1 spread",
+                                   "stop-first ambiguity; gaps in data censor", "swap not modeled",
+                                   "unfinished or infeasible pairs excluded; selection bias must be audited"]}
+        payload["dataset_id"] = fingerprint(payload)
+        return payload
 
     def _summarize_metrics(
         self,

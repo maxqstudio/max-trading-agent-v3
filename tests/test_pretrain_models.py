@@ -363,6 +363,8 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert database_dump() == before_dry_run
         payload = run_dry.json()
         assert payload["status"] == "completed"
+        assert payload["paired_dataset"]["status"] == "RESEARCH_ONLY"
+        assert payload["paired_dataset"]["persisted"] is False
         assert "dl" not in payload["audit"]
         assert payload["audit"]["ml"]["saved"] is False
         assert not (tmp_path / "snaps" / "dl_champion.npz").exists()
@@ -379,6 +381,10 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         )
         assert run_save.status_code == 200, run_save.text
         assert run_save.json()["learning_dataset"]["dataset_id"] == payload["learning_dataset"]["dataset_id"]
+        paired = run_save.json()["paired_dataset"]
+        assert paired["persisted"] is True and paired["dataset_id"] == payload["paired_dataset"]["dataset_id"]
+        stored = asyncio.run(db.load_learning_dataset(paired["dataset_id"]))
+        assert len(stored["rows"]) == 2 * paired["complete_pairs"]
         assert not (tmp_path / "snaps" / "dl_champion.npz").exists()
         assert not (tmp_path / "snaps" / "ml_champion.pkl").exists()
 

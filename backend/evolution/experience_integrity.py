@@ -17,6 +17,12 @@ def fingerprint(value: Any) -> str:
 
 FEATURE_SCHEMA = "meta-v3-ml-only:" + fingerprint(META_FEATURE_NAMES)[:16]
 
+# Paired opportunity schema is intentionally incompatible with the legacy binary ML dataset.
+STYLE_FEATURE_NAMES = META_FEATURE_NAMES[:20] + META_FEATURE_NAMES[24:] + [
+    "style_hitrun", "planned_sl_atr", "planned_tp_atr", "planned_risk_fraction", "planned_friction_to_loss",
+]
+STYLE_FEATURE_SCHEMA = "v3-style-pairs-v1:" + fingerprint(STYLE_FEATURE_NAMES)[:16]
+
 EXPERIENCE_COLUMNS = (
     "exp_id", "source", "book", "symbol", "strategy_id", "regime", "side", "open_time",
     "close_time", "pnl_r", "pnl_money", "mae_r", "mfe_r", "spread_points", "ml_confidence",

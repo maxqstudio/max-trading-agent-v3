@@ -52,6 +52,17 @@ interface AuditPayload {
   force: boolean;
   mode_label: string;
   coverage: CoverageRow[];
+  paired_dataset?: {
+    dataset_id: string;
+    feature_schema: string;
+    cutoff: number;
+    persisted: boolean;
+    setups: number;
+    complete_pairs: number;
+    infeasible: number;
+    censored: number;
+    status: string;
+  } | null;
   ml: {
     train_setups: number;
     oos_setups: number;
@@ -88,6 +99,7 @@ interface AuditPayload {
 const phaseLabels: Record<string, string> = {
   loading_bars: 'Loading closed bars...',
   replaying: 'Replaying historical bars...',
+  paired_replay: 'Building paired Normal / Hit & Run dataset...',
   training_and_validation: 'Training & validating...',
   saving_results: 'Saving audit results...',
 };
@@ -431,6 +443,20 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
               Model selection and the Champion Gate use separate holdouts.
             </p>
           </div>
+
+          {audit.paired_dataset && (
+            <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+              <h3 className="font-bold uppercase tracking-wider">Paired Normal / Fixed Hit &amp; Run dataset</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mono">
+                <div className="cockpit-sub rounded p-2">Setups <b>{audit.paired_dataset.setups.toLocaleString()}</b></div>
+                <div className="cockpit-sub rounded p-2">Complete pairs <b>{audit.paired_dataset.complete_pairs.toLocaleString()}</b></div>
+                <div className="cockpit-sub rounded p-2">Infeasible <b>{audit.paired_dataset.infeasible.toLocaleString()}</b></div>
+                <div className="cockpit-sub rounded p-2">Censored <b>{audit.paired_dataset.censored.toLocaleString()}</b></div>
+              </div>
+              <p className="text-[#8A9BB5]">Research only · {audit.paired_dataset.persisted ? 'Saved dataset' : 'Dry run'} · not used by current classifier or MT5.</p>
+              <p className="mono text-[10px] text-[#8A9BB5] break-all">{audit.paired_dataset.dataset_id}</p>
+            </div>
+          )}
 
           {/* ML diagnostics */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
