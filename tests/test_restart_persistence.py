@@ -43,7 +43,9 @@ def test_paper_position_survives_restart_and_closes_into_journal(tmp_path: Path)
             await orch._open_paper_position(
                 "XAUUSD", sig, risk, assess, orch.specs["XAUUSD"], 0.6, 0.55, 20.0, books=RAW_BOOKS, veto="REJECT"
             )
-            assert all("XAUUSD" in b.positions for b in orch.paper_books.values())
+            assert all("XAUUSD" in orch.paper_books[name].positions
+                       for name in ("normal", "hitrun", "raw", "raw_hitrun"))
+            assert "XAUUSD" not in orch.paper_books["shared_ml"].positions
             orch.shadow_equity = 10123.45
             await orch._save_arena()
         finally:
@@ -54,7 +56,9 @@ def test_paper_position_survives_restart_and_closes_into_journal(tmp_path: Path)
         await db.connect()
         try:
             await orch.initialize_from_storage()
-            assert all("XAUUSD" in b.positions for b in orch.paper_books.values())  # restored
+            assert all("XAUUSD" in orch.paper_books[name].positions
+                       for name in ("normal", "hitrun", "raw", "raw_hitrun"))  # restored
+            assert "XAUUSD" not in orch.paper_books["shared_ml"].positions
             assert orch.shadow_equity == 10123.45
             await orch._update_paper_positions_on_tick(tick("XAUUSD", 2655.50, 2655.70), int(utc_now_ms() // 1000))
             assert all("XAUUSD" not in b.positions for b in orch.paper_books.values())

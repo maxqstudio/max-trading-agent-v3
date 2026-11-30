@@ -140,7 +140,7 @@ def test_paper_compare_and_exit_settings(client):
     c, _, orch = client
     c.portal.call(orch.db.connect)  # the fixture does not start the engine
     r = c.get("/api/paper/compare").json()
-    assert [row["book"] for row in r["rows"]] == ["normal", "hitrun", "raw", "raw_hitrun", "mt5"]
+    assert [row["book"] for row in r["rows"]] == ["normal", "hitrun", "raw", "raw_hitrun", "shared_ml", "mt5"]
     assert r["learning"]["adaptive"] is False
     r = c.put("/api/setup/exits", json={"hit_fixed_sl_money": 3.0, "hit_fixed_tp_money": 1.5, "be_at_r": 0.4}).json()
     assert r["exits"]["be_at_r"] == 0.4
