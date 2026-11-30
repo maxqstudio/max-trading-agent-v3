@@ -125,6 +125,7 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
         return {
             "running": orchestrator.evolution_running,
             "auto_promote": False,
+            "shared_evolution": orchestrator.last_shared_evolution,
             "active_snapshot": orchestrator.gate.active_snapshot.model_dump(mode="json"),
             "active_challenger": (
                 orchestrator.gate.active_challenger.model_dump(mode="json")

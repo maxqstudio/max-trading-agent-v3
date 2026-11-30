@@ -225,6 +225,7 @@ class TradingOrchestrator:
         self.evolution_running: bool = False
         self._champion_lock = asyncio.Lock()
         self.last_research_audit: dict[str, Any] | None = None
+        self.last_shared_evolution: dict[str, Any] | None = None
         self._warmup_triggered: bool = False
         self._bg_tasks: set[asyncio.Task] = set()
         self._last_eq_record_ms: int = 0
@@ -310,6 +311,7 @@ class TradingOrchestrator:
                 )
                 self.gate._shadow_trades_for_challenger = list(reversed(trades[:candidate.shadow_trades]))
         self.last_research_audit = await self.db.get_kv("last_research_audit")
+        self.last_shared_evolution = await self.db.get_kv("last_shared_evolution")
         await self._restore_shared_preview()
 
     def apply_active_config(self, cfg: TradingConfig) -> None:
@@ -1247,7 +1249,8 @@ class TradingOrchestrator:
             self._warmup_triggered
             or self.evolution_running
             or not self.config.evolution.auto_warmup_on_backfill
-            or self.ml_labeler.trained
+            or self.shared_preview_model is not None
+            or self.gate.active_challenger is not None
         ):
             return
         last_bf = getattr(self, "_last_backfill_ts", 0.0)
@@ -1679,7 +1682,7 @@ class TradingOrchestrator:
         self, *, window_bars: int | None = None, research: bool = False, dry_run: bool = False,
         persist_audit: bool = True,
     ) -> dict[str, Any]:
-        """Replay bars, train once, and submit the evaluated bundle to the Champion Gate."""
+        """All triggers train Shared ML. Explicit Research retains a legacy comparison audit temporarily."""
         if self.evolution_running:
             return {"status": "already_running", "message": "Training or evolution cycle already in progress"}
         if self.gate.active_challenger is not None and not research:
@@ -1692,118 +1695,125 @@ class TradingOrchestrator:
             if not bars_map:
                 return {"status": "insufficient_bars", "message": "Need at least 120 closed M1 bars per symbol"}
 
-            config = self.config
+            config = self.config.model_copy(deep=True)
+            specs = {symbol: spec.model_copy(deep=True) for symbol, spec in self.specs.items()}
+            config_hash = shared_config_hash(config.model_dump(mode="json"))
+            spec_hash = fingerprint({symbol: spec.model_dump(mode="json") for symbol, spec in specs.items()})
             champion_version = self.gate.active_snapshot.version_id
             champion_ml = self.ml_labeler
             offset = self.server_offset_sec
             self.optimizer.backtester.server_offset_sec = offset
-            self.training_phase = "replaying"
-            _, replay_trades, (replay_x, _) = await self._training_compute(
-                self.optimizer.backtester.run, bars_map, config, specs=self.specs.copy(), collect_meta_samples=True,
-            )
-            # Bars use broker server time. The hub and live deal labels use UTC seconds.
-            for trade in replay_trades:
-                trade.open_time -= offset
-                trade.close_time -= offset
-            if not dry_run:
-                await self.experiences.record_replay(replay_trades, replay_x)
+            replay_trades, replay_x = [], None
+            # Legacy compatibility audit is explicitly requested only by Training Ground.
+            # Scheduler, backfill warmup and Evolution never fit the old classifier.
+            if research:
+                self.training_phase = "replaying"
+                _, replay_trades, (replay_x, _) = await self._training_compute(
+                    self.optimizer.backtester.run, bars_map, config, specs=specs, collect_meta_samples=True,
+                )
+                for trade in replay_trades:
+                    trade.open_time -= offset
+                    trade.close_time -= offset
+                if not dry_run:
+                    await self.experiences.record_replay(replay_trades, replay_x)
 
             cutoff = self.optimizer.train_cutoff(bars_map) - offset
             paired_summary = None
             shared_report = None
             preview_candidate = None
-            if research:
-                self.training_phase = "paired_replay"
-                paired = await self._training_compute(
+            self.training_phase = "paired_replay"
+            paired = await self._training_compute(
+                self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                specs, cutoff_utc=cutoff,
+            )
+            if not dry_run:
+                await self.db.save_learning_dataset(paired)
+            paired_summary = {
+                "dataset_id": paired["dataset_id"], "feature_schema": paired["feature_schema"],
+                "cutoff": cutoff, "persisted": not dry_run, **paired["diagnostics"],
+                "status": "RESEARCH_ONLY",
+            }
+            # Global chronological boundaries come from bars, never selected outcomes.
+            validation_end = self.optimizer.train_cutoff(bars_map, train_ratio=.825) - offset
+            gate_end = min(bars[-1].timestamp + 61 - offset for bars in bars_map.values())
+            embargo = 12 * 60
+            if cutoff + embargo < validation_end and validation_end + embargo < gate_end:
+                validation = await self._training_compute(
                     self.optimizer.backtester.collect_style_pairs, bars_map, config,
-                    self.specs.copy(), cutoff_utc=cutoff,
+                    specs, start_utc=cutoff + embargo, cutoff_utc=validation_end,
                 )
-                if not dry_run:
-                    await self.db.save_learning_dataset(paired)
-                paired_summary = {
-                    "dataset_id": paired["dataset_id"], "feature_schema": paired["feature_schema"],
-                    "cutoff": cutoff, "persisted": not dry_run, **paired["diagnostics"],
-                    "status": "RESEARCH_ONLY",
-                }
-                # Global chronological boundaries come from bars, never selected outcomes.
-                validation_end = self.optimizer.train_cutoff(bars_map, train_ratio=.825) - offset
-                gate_end = min(bars[-1].timestamp + 61 - offset for bars in bars_map.values())
-                embargo = 12 * 60
-                if cutoff + embargo < validation_end and validation_end + embargo < gate_end:
-                    validation = await self._training_compute(
-                        self.optimizer.backtester.collect_style_pairs, bars_map, config,
-                        self.specs.copy(), start_utc=cutoff + embargo, cutoff_utc=validation_end,
+                gate_data = await self._training_compute(
+                    self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                    specs, start_utc=validation_end + embargo, cutoff_utc=gate_end,
+                )
+                self.training_phase = "shared_return_training"
+                from backend.evolution.meta_labeler import train_shared_return
+                shared_model, shared_report = await self._training_compute(
+                    train_shared_return, paired, validation, gate_data,
+                )
+                shared_report["portfolio"] = None
+                if shared_model.trained:
+                    from backend.evolution.portfolio import run_portfolio
+                    self.training_phase = "portfolio_replay"
+                    portfolio = await self._training_compute(
+                        run_portfolio, self.optimizer.backtester, bars_map, config,
+                        specs, shared_model, start_utc=validation_end + embargo,
+                        cutoff_utc=gate_end,
                     )
-                    gate_data = await self._training_compute(
-                        self.optimizer.backtester.collect_style_pairs, bars_map, config,
-                        self.specs.copy(), start_utc=validation_end + embargo, cutoff_utc=gate_end,
-                    )
-                    self.training_phase = "shared_return_training"
-                    from backend.evolution.meta_labeler import train_shared_return
-                    shared_model, shared_report = await self._training_compute(
-                        train_shared_return, paired, validation, gate_data,
-                    )
-                    shared_report["portfolio"] = None
-                    if shared_model.trained:
-                        from backend.evolution.portfolio import run_portfolio
-                        self.training_phase = "portfolio_replay"
-                        portfolio = await self._training_compute(
-                            run_portfolio, self.optimizer.backtester, bars_map, config,
-                            self.specs.copy(), shared_model, start_utc=validation_end + embargo,
-                            cutoff_utc=gate_end,
-                        )
-                        # Keep full replay ledger in the existing immutable dataset store.
-                        if not dry_run:
-                            await self.db.save_learning_dataset({**portfolio, "dataset_id": portfolio["report_id"]})
-                        shared_report["portfolio"] = {
-                            **{k: v for k, v in portfolio.items() if k != "books"},
-                            "books": {name: {k: v for k, v in book.items() if k != "trade_log"}
-                                      for name, book in portfolio["books"].items()},
-                            "persisted": not dry_run,
-                        }
+                    # Keep full replay ledger in the existing immutable dataset store.
                     if not dry_run:
-                        for dataset in (validation, gate_data):
-                            await self.db.save_learning_dataset(dataset)
-                        if (shared_report["status"] == "RESEARCH_PASS"
-                                and shared_report["portfolio"] is not None
-                                and shared_report["portfolio"]["status"] == "PORTFOLIO_RESEARCH_PASS"):
-                            artifact_id = uuid4().hex
-                            artifact_path = Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl"
-                            await self._training_compute(shared_model.save_research, artifact_path)
-                            digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
-                            shared_report["artifact_saved"] = True
-                            shared_report["artifact_id"] = artifact_id
-                            preview_candidate = {
-                                "kind": "SHARED_PREVIEW_ONLY", "activation_allowed": False,
-                                "artifact_id": artifact_id, "sha256": digest,
-                                "dataset_ids": shared_report["dataset_ids"], "train_pairs": shared_report["train_pairs"],
-                                "portfolio_id": portfolio["report_id"],
-                                "config_hash": shared_config_hash(paired["config"]),
-                                "specs": {s: row["spec"] for s, row in paired["input"].items()},
-                                "server_offset_sec": paired["server_offset_sec"],
-                                "reference_equity": paired["reference_equity"],
-                                "slippage_points": paired["slippage_points_default"],
-                                "not_before": gate_end,
-                            }
-                            evidence = {"manifest": preview_candidate, "report": shared_report}
-                            evidence_id = fingerprint(evidence)
-                            await self.db.save_learning_dataset({**evidence, "dataset_id": evidence_id})
-                            preview_candidate = {**preview_candidate, "evidence_id": evidence_id}
-                else:
-                    shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
-                                     "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
-                                     "validation_pairs": 0, "gate_pairs": 0, "validation": None, "gate": None}
-            samples = await self.experiences.training_samples(
-                train_cut=cutoff, half_life_days=config.evolution.recency_half_life_days,
-                replay=(replay_trades, replay_x) if dry_run else None,
-                config_snapshot=config.model_dump(mode="json"), persist_snapshot=not dry_run,
-            )
-            self.training_phase = "training_and_validation"
-            wfo = await self._training_compute(
-                self.optimizer.run, bars_map, config, None,
-                self.specs.copy(), None, champion_ml, config.evolution.param_window_bars,
-                ml_samples=samples,
-            )
+                        await self.db.save_learning_dataset({**portfolio, "dataset_id": portfolio["report_id"]})
+                    shared_report["portfolio"] = {
+                        **{k: v for k, v in portfolio.items() if k != "books"},
+                        "books": {name: {k: v for k, v in book.items() if k != "trade_log"}
+                                  for name, book in portfolio["books"].items()},
+                        "persisted": not dry_run,
+                    }
+                if not dry_run:
+                    for dataset in (validation, gate_data):
+                        await self.db.save_learning_dataset(dataset)
+                    if (shared_report["status"] == "RESEARCH_PASS"
+                            and shared_report["portfolio"] is not None
+                            and shared_report["portfolio"]["status"] == "PORTFOLIO_RESEARCH_PASS"):
+                        artifact_id = uuid4().hex
+                        artifact_path = Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl"
+                        await self._training_compute(shared_model.save_research, artifact_path)
+                        digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+                        shared_report["artifact_saved"] = True
+                        shared_report["artifact_id"] = artifact_id
+                        preview_candidate = {
+                            "kind": "SHARED_PREVIEW_ONLY", "activation_allowed": False,
+                            "artifact_id": artifact_id, "sha256": digest,
+                            "dataset_ids": shared_report["dataset_ids"], "train_pairs": shared_report["train_pairs"],
+                            "portfolio_id": portfolio["report_id"],
+                            "config_hash": shared_config_hash(paired["config"]),
+                            "specs": {s: row["spec"] for s, row in paired["input"].items()},
+                            "server_offset_sec": paired["server_offset_sec"],
+                            "reference_equity": paired["reference_equity"],
+                            "slippage_points": paired["slippage_points_default"],
+                            "not_before": gate_end,
+                        }
+                        evidence = {"manifest": preview_candidate, "report": shared_report}
+                        evidence_id = fingerprint(evidence)
+                        await self.db.save_learning_dataset({**evidence, "dataset_id": evidence_id})
+                        preview_candidate = {**preview_candidate, "evidence_id": evidence_id}
+            else:
+                shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
+                                 "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
+                                 "validation_pairs": 0, "gate_pairs": 0, "validation": None, "gate": None}
+            wfo = None
+            if research:
+                samples = await self.experiences.training_samples(
+                    train_cut=cutoff, half_life_days=config.evolution.recency_half_life_days,
+                    replay=(replay_trades, replay_x) if dry_run else None,
+                    config_snapshot=config.model_dump(mode="json"), persist_snapshot=not dry_run,
+                )
+                self.training_phase = "training_and_validation"
+                wfo = await self._training_compute(
+                    self.optimizer.run, bars_map, config, None,
+                    specs, None, champion_ml, config.evolution.param_window_bars,
+                    ml_samples=samples,
+                )
 
             self.training_phase = "saving_results"
             candidate = None
@@ -1812,52 +1822,34 @@ class TradingOrchestrator:
                 async with self._champion_lock:
                     if self.gate.active_challenger is not None:
                         candidate_status = "CANDIDATE_IN_REVIEW"
-                    elif self.gate.active_snapshot.version_id != champion_version or self.config is not config:
-                        candidate_status = "CHAMPION_CHANGED"
+                    elif (self.gate.active_snapshot.version_id != champion_version
+                          or shared_config_hash(self.config.model_dump(mode="json")) != config_hash
+                          or fingerprint({s: spec.model_dump(mode="json") for s, spec in self.specs.items()}) != spec_hash
+                          or self.server_offset_sec != offset):
+                        candidate_status = "CHAMPION_OR_CONTEXT_CHANGED"
                     elif preview_candidate is not None:
                         candidate_gate = deepcopy(self.gate)
                         candidate = candidate_gate.submit_shared_research(config, preview_candidate)
                         await self.db.save_challenger(candidate)
                         self.gate = candidate_gate
                         candidate_status = candidate.status
-                    elif self.config.app.trading_mode == TradingMode.SIMULATOR:
-                        candidate_status = "SIMULATOR_AUDIT"
-                    elif research:
-                        candidate_status = "SHARED_RESEARCH_NOT_PASSED"
-                    elif not (wfo.best_patches or wfo.ml_decision.get("adopted")):
-                        candidate_status = "NO_CHANGES"
                     else:
-                        candidate_gate = deepcopy(self.gate)
-                        candidate = candidate_gate.submit_candidate(
-                            candidate_config=wfo.best_config,
-                            patches=wfo.best_patches,
-                            challenger_oos=wfo.challenger_oos,
-                            champion_oos=wfo.champion_oos,
-                            source="WFO",
-                        )
-                        candidate_status = candidate.status
-                        if candidate.status == "SHADOWING":
-                            self._save_version_models(candidate.version_id, wfo.trained_ml)
-                        await self.db.save_challenger(candidate)
-                        self.gate = candidate_gate
-                        if candidate.status == "SHADOWING":
-                            self.shadow_suite = StrategySuite.from_config(wfo.best_config)
-                            self.shadow_ml_labeler = wfo.trained_ml
+                        candidate_status = "SHARED_RESEARCH_NOT_PASSED"
 
             result = {
                 "status": "completed",
                 "challenger_status": candidate_status,
                 "challenger": candidate.model_dump(mode="json") if candidate else None,
                 "reflection": None,  # legacy response field; no reflection is generated
-                "ml_train": wfo.ml_train_summary,
-                "ml_decision": wfo.ml_decision,
+                "ml_train": wfo.ml_train_summary if wfo is not None else None,
+                "ml_decision": wfo.ml_decision if wfo is not None else None,
                 "training_bars": {symbol: len(bars) for symbol, bars in bars_map.items()},
                 "train_cut_utc": cutoff,
-                "learning_dataset": self.experiences.last_dataset,
+                "learning_dataset": self.experiences.last_dataset if research else None,
                 "paired_dataset": paired_summary,
                 "shared_return": shared_report,
             }
-            if research:
+            if research and wfo is not None:
                 audit = await self._training_compute(
                     build_training_audit,
                     result=wfo, bars_by_symbol=bars_map, config=config,
@@ -1913,11 +1905,19 @@ class TradingOrchestrator:
                     self.last_research_audit = audit
                 result["audit"] = audit
                 # Research cannot replace the active preview; explicit registry approval is required.
+            if not dry_run:
+                summary = {"status": shared_report["status"], "challenger_status": candidate_status,
+                           "train_pairs": shared_report["train_pairs"],
+                           "validation_pairs": shared_report["validation_pairs"],
+                           "gate_pairs": shared_report["gate_pairs"],
+                           "portfolio_status": (shared_report.get("portfolio") or {}).get("status"),
+                           "updated_at_ms": utc_now_ms(), "activation_allowed": False}
+                await self.db.set_kv("last_shared_evolution", summary, utc_now_ms())
+                self.last_shared_evolution = summary
             if candidate is not None:
                 await self._log_decision(DecisionEvent(
-                    symbol="EVOLUTION", category="EVOLUTION", tag=f"WFO {candidate.status}",
-                    message=f"{candidate.version_id} | OOS PF={candidate.oos_metrics.profit_factor:.2f} | "
-                            f"{candidate.rejection_reason or 'Staged in Shadow Arena'}",
+                    symbol="EVOLUTION", category="EVOLUTION", tag=f"SHARED {candidate.status}",
+                    message=f"{candidate.version_id} | Offline research passed; preview approval only",
                 ))
                 await self._notify(f"Evolution cycle {candidate.version_id}: {candidate.status}")
             return result

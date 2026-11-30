@@ -13,7 +13,7 @@ from backend.llm.router import LLMRouter
 from backend.storage.database import Database
 
 
-def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path: Path) -> None:
+def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path: Path, monkeypatch) -> None:
     cfg = load_trading_config()
     cfg.app.database_path = str(tmp_path / "e2e.db")
     cfg.app.snapshots_dir = str(tmp_path / "snaps")
@@ -84,10 +84,19 @@ def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path:
             assert "bandit_matrix" not in brain and "rl_exit_grid" not in brain
             assert "ml_diagnostics" in brain and "dl_prediction" not in brain
 
-            # 5. Trigger Full Self-Improvement Cycle (Reflection + Purged WFO + DL/ML + Monte Carlo)
+            # 5. All regular Evolution triggers must use Shared ML, never train legacy WFO.
+            def legacy_forbidden(*args, **kwargs):
+                raise AssertionError('Legacy replay or classifier training called by Evolution')
+            monkeypatch.setattr(orch.optimizer.backtester, 'run', legacy_forbidden)
+            monkeypatch.setattr(orch.optimizer, 'run', legacy_forbidden)
             evo = client.post("/api/evolution/run").json()
             assert evo["status"] == "completed"
             assert "challenger" in evo and "reflection" in evo
+            assert evo["shared_return"]["activation_allowed"] is False
+            assert evo["paired_dataset"]["persisted"] is True
+            assert evo["ml_train"] is None and evo["ml_decision"] is None
+            assert client.get("/api/evolution").json()["shared_evolution"]["activation_allowed"] is False
+            assert not list((tmp_path / "snaps").glob("ml_lite_*.pkl"))
 
             # 6. Hard-clamped risk config update
             r_risk = client.put("/api/config/risk", json={"risk_per_trade_pct": 99.0}).json()

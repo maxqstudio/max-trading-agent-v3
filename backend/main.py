@@ -53,7 +53,7 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
         bg_tasks: list[asyncio.Task] = []
 
         if sim_bridge is not None:
-            # Bootstrap historical M1 bars if DB is fresh so DL/ML/WFO work out-of-the-box
+            # Bootstrap historical M1 bars if DB is fresh for offline research
             if len(orchestrator.bars[config.instruments.symbols[0]]) < 150:
                 boot = sim_bridge.generate_bootstrap_bars(count=260)
                 for sym, blist in boot.items():
@@ -72,8 +72,8 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
 
         # Scheduled self-improvement loop
         async def _evolution_scheduler() -> None:
-            interval_sec = max(300, config.evolution.schedule_interval_minutes * 60)
             while True:
+                interval_sec = max(300, orchestrator.config.evolution.schedule_interval_minutes * 60)
                 await asyncio.sleep(interval_sec)
                 with contextlib.suppress(Exception):
                     await orchestrator.run_evolution_cycle()

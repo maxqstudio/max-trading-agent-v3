@@ -49,7 +49,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-bold">Champion vs Shadow Challenger — 4-Stage Anti-Overfit Gate</h2>
-            <p className="text-xs text-[#8A9BB5]">Purged WFO + ML Retrain → 1,000× Monte Carlo Stress → Live Shadow Arena → Operator Approval → Promote & Auto-Rollback</p>
+            <p className="text-xs text-[#8A9BB5]">Shared ML → Purged Holdouts → Portfolio Replay → Operator Preview Approval. Forward validation pending.</p>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -58,11 +58,19 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
               className="px-3 py-1.5 rounded-md bg-[#3B82F6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy || evo?.running ? 'animate-spin' : ''}`} />
-              <span>{busy || evo?.running ? 'Running WFO + MC...' : 'Run Evolution Cycle'}</span>
+              <span>{busy || evo?.running ? 'Training Shared ML...' : 'Run Evolution Cycle'}</span>
             </button>
           </div>
         </div>
 
+        {evo?.shared_evolution && (
+          <div className="cockpit-sub rounded p-2 text-xs space-y-1">
+            <b>Latest shared evolution</b>
+            <p className="mono">{human(evo.shared_evolution.status)} · {human(evo.shared_evolution.challenger_status || 'not staged')}</p>
+            <p className="mono">Pairs: {evo.shared_evolution.train_pairs} train / {evo.shared_evolution.validation_pairs} validation / {evo.shared_evolution.gate_pairs} holdout</p>
+            <p>Portfolio: {evo.shared_evolution.portfolio_status ? human(evo.shared_evolution.portfolio_status) : 'Not evaluated'} · Research only</p>
+          </div>
+        )}
         <EquityCurveCanvas
           points={evo?.equity_curve || []}
           championVersion={activeSnap?.version_id || 'v1.0'}
@@ -149,7 +157,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
             </>
           ) : (
             <div className="p-4 rounded cockpit-sub text-xs text-[#8A9BB5]">
-              No active Challenger in Shadow Arena. Click <b>Run Evolution Cycle</b> to execute Purged WFO + ML retrain.
+              No active Challenger in Shadow Arena. Click <b>Run Evolution Cycle</b> to train and validate the shared expected-return model.
             </div>
           )}
         </div>
