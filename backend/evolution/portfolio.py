@@ -40,13 +40,16 @@ class PortfolioBook:
         self.gaps = self.loss_streak = self.cooldown_until = 0
         self.max_positions = self.max_usd = 0
 
-    def mark(self, now, config):
-        self.equity = self.balance + sum(p["mark"] for p in self.positions.values())
-        self.peak = max(self.peak, self.equity)
+    def begin_day(self, now):
         if self.day != now // 86400:
             self.day = now // 86400
             self.day_start = self.equity
             self.daily_locked = False
+
+    def mark(self, now, config):
+        self.begin_day(now)
+        self.equity = self.balance + sum(p["mark"] for p in self.positions.values())
+        self.peak = max(self.peak, self.equity)
         self.dd = max(self.dd, 100 * (self.peak - self.equity) / self.peak)
         daily = 100 * (self.day_start - self.equity) / max(self.day_start, 1e-9)
         self.daily_dd = max(self.daily_dd, daily)
@@ -137,12 +140,16 @@ def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cuto
     opens, closes = defaultdict(list), defaultdict(list)
     contexts = {}
     inputs = {}
+    phases = set()
     # No use of post-cutoff bars, including future spread.
     for symbol in sorted(bars_map):
         if symbol not in specs:
             raise ValueError("Missing broker specification: " + symbol)
         spec = specs[symbol]
         bars = [b for b in bars_map[symbol] if b.timestamp+60-offset < cutoff_utc]
+        phases.update(b.timestamp % 60 for b in bars)
+        if len(phases) > 1:
+            raise ValueError("Portfolio requires a common M1 timestamp grid")
         if any(b.symbol != symbol or b.timeframe != "M1" for b in bars) or any(a.timestamp >= b.timestamp for a,b in zip(bars,bars[1:])):
             raise ValueError("Invalid M1 series")
         if any(not all(math.isfinite(v) for v in (b.open,b.high,b.low,b.close,b.spread_points))
@@ -169,9 +176,12 @@ def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cuto
     suite = StrategySuite.from_config(config)
     learner = FilterLearner(min_samples=config.filters.min_samples)
     coverage = Counter()
-    for now in sorted(set(opens)|set(closes)):
+    times = sorted(set(opens)|set(closes))
+    for now in times:
         closing = sorted(closes.get(now, []))
         opening = sorted(opens.get(now, []))
+        for book in books.values():
+            book.begin_day(now)
         # First finish all completed bars, then consider fresh opens. Never release
         # capital from a future close to fund an earlier entry.
         for book in books.values():
@@ -203,10 +213,11 @@ def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cuto
                     p["last_close"]=now
             book.mark(now,config)
         present = {s for s,_ in opening}
+        completed = {s for s,_ in closing}
         for book in books.values():
             for symbol,p in book.positions.items():
                 # An absent next bar while a position is open is not a flat quote.
-                if symbol not in present and now >= p["last_close"] and now in opens and not p["stale"]:
+                if symbol in completed and symbol not in present and now < times[-1] and not p["stale"]:
                     p["stale"]=True
                     book.gaps+=1
                     book.liquidate.add(symbol)
