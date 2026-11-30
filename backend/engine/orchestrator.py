@@ -631,6 +631,9 @@ class TradingOrchestrator:
 
         live_ids = {position.ticket for position in req.positions}
         return BridgeSyncResponse(
+            history_resume={row["symbol"]: int(row["min_ts"]) - 1
+                            for row in await self.db.get_bar_coverage()}
+                           if req.history_resume_requested else {},
             pending_close_ids=[
                 meta.position_id for ticket, meta in self.order_sm.active_positions.items()
                 if ticket not in live_ids and meta.position_id

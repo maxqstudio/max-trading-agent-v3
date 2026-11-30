@@ -15,7 +15,8 @@ input string   BridgeUrl              = "http://127.0.0.1:8766/api/bridge/sync";
 input string   BridgeAuthToken        = "";      // Filled in by setup_and_test.bat (never commit a real token)
 input int      SyncIntervalMs         = 350;      // Fast poll interval (ms)
 input int      WebTimeoutMs           = 2000;     // HTTP timeout (ms)
-input int      BackfillBars           = 20160;    // Startup M1 history bars (~14 days) for HTF/Ichimoku/DL warmup
+input int      BackfillBars           = 800000;   // Upper bar budget; calendar horizon controls actual coverage
+input int      BackfillDays           = 548;      // Target 18 months when broker history is available
 input int      BackfillChunkSize      = 500;      // Historical bars per sync tick (non-blocking chunked backfill)
 input string   LogicalSymbols         = "XAUUSD,EURUSD,GBPUSD,USDJPY"; // Watchlist (plain names). Missing ones are skipped
 input bool     IncludeChartSymbol     = true;     // Also trade the symbol of the chart the EA is on
@@ -42,6 +43,11 @@ int            g_backfillRemaining[];
 int            g_backfillRetries[];
 int            g_backfillPartialRetries[];
 bool           g_backfillShortPage[];
+datetime       g_historyBefore[];
+int            g_historyPendingSymbol = -1;
+int            g_historyPendingCount = 0;
+datetime       g_historyPendingBefore = 0;
+bool           g_historyReady = false;
 datetime       g_dayStartDate         = 0;
 double         g_dayStartEquity       = 0.0;
 datetime       g_lastPythonHeartbeat  = 0;
@@ -587,33 +593,37 @@ string BuildSyncJson() {
    }
    j += "],";
 
-   // Chunked Startup Historical M1 Backfill (newest -> oldest so live chart candles never disappear!)
+   j += "\"history_resume_requested\":" + (g_historyReady ? "false" : "true") + ",";
+   g_historyPendingSymbol = -1;
+   // Timestamp cursors remain stable as new M1 candles arrive.
    j += "\"history_bars\":[";
    bool firstHist = true;
    int chunkBudget = BackfillChunkSize > 0 ? BackfillChunkSize : 500;
    int targetBars  = MathMax(0, BackfillBars);
    for(int i = 0; i < nSym; i++) {
-      if(g_backfillRemaining[i] <= 0 || targetBars <= 0) continue;
+      if(!g_historyReady || g_backfillRemaining[i] <= 0 || targetBars <= 0) continue;
+      if(g_historyBefore[i] < TimeCurrent() - (long)BackfillDays * 86400) continue;
       string bs = g_broker[i];
       int digs  = (int)SymbolInfoInteger(bs, SYMBOL_DIGITS);
-      int fetchedSoFar = targetBars - g_backfillRemaining[i];
-      int startShift   = fetchedSoFar + 1; // shift 1 = newest closed bar first, then older chunks
       int take         = MathMin(g_backfillRemaining[i], chunkBudget);
       MqlRates hRates[];
-      int copied = CopyRates(bs, PERIOD_M1, startShift, take, hRates);
+      int copied = CopyRates(bs, PERIOD_M1, g_historyBefore[i], take, hRates);
       if(copied <= 0) {
          // Retry page reads while MT5 downloads history; a short page gets 3 no-progress retries.
          if(g_backfillShortPage[i]) {
             g_backfillPartialRetries[i]++;
-            if(g_backfillPartialRetries[i] >= 3) g_backfillRemaining[i] = 0;
+            if(g_backfillPartialRetries[i] % 100 == 1) Print("V3 history stalled: ", bs, " cursor=", g_historyBefore[i], " error=", GetLastError());
          } else {
             g_backfillRetries[i]++;
-            if(g_backfillRetries[i] >= 10) g_backfillRemaining[i] = 0;
+            if(g_backfillRetries[i] % 100 == 1) Print("V3 history pending: ", bs, " cursor=", g_historyBefore[i], " error=", GetLastError());
          }
          continue;
       }
       g_backfillRetries[i] = 0;
-      g_backfillRemaining[i] = MathMax(0, g_backfillRemaining[i] - copied);
+      ArraySetAsSeries(hRates, false);
+      g_historyPendingSymbol = i;
+      g_historyPendingCount = copied;
+      g_historyPendingBefore = hRates[0].time - 1;
       if(copied < take) {
          // The returned bars are contiguous; resume at the next older shift and retry a stalled page 3 times.
          g_backfillShortPage[i] = true;
@@ -715,6 +725,25 @@ string BuildSyncJson() {
 //| Parse & Dispatch Commands Array from Response JSON               |
 //+------------------------------------------------------------------+
 void ProcessResponse(const string resp) {
+   if(!g_historyReady) {
+      int resumeStart = StringFind(resp, "\"history_resume\":");
+      if(resumeStart >= 0) {
+         int resumeEnd = StringFind(resp, "}", resumeStart);
+         string resume = StringSubstr(resp, resumeStart, resumeEnd - resumeStart + 1);
+         for(int i = 0; i < ArraySize(g_logical); i++) {
+            long before = (long)JsonGetNum(resume, g_logical[i]);
+            if(before > 0) g_historyBefore[i] = (datetime)before;
+         }
+         g_historyReady = true;
+      }
+   }
+   // Only a successful backend sync may advance the historical download cursor.
+   if(g_historyPendingSymbol >= 0) {
+      int i = g_historyPendingSymbol;
+      g_historyBefore[i] = g_historyPendingBefore;
+      g_backfillRemaining[i] = MathMax(0, g_backfillRemaining[i] - g_historyPendingCount);
+      g_historyPendingSymbol = -1;
+   }
    ArrayResize(g_pendingCloseIds, 0);
    string key = "\"pending_close_ids\":[";
    int start = StringFind(resp, key);
@@ -818,6 +847,7 @@ void AddSymbol(const string logical, const string broker) {
    ArrayResize(g_backfillRetries, n + 1);
    ArrayResize(g_backfillPartialRetries, n + 1);
    ArrayResize(g_backfillShortPage, n + 1);
+   ArrayResize(g_historyBefore, n + 1);
    g_logical[n] = logical;
    g_broker[n] = broker;
    g_lastBarTime[n] = 0;
@@ -825,6 +855,8 @@ void AddSymbol(const string logical, const string broker) {
    g_backfillRetries[n] = 0;
    g_backfillPartialRetries[n] = 0;
    g_backfillShortPage[n] = false;
+   g_historyBefore[n] = iTime(broker, PERIOD_M1, 0) - 1;
+   if(g_historyBefore[n] <= 0) g_historyBefore[n] = TimeCurrent() - 60;
    SymbolSelect(broker, true);
 }
 

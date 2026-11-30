@@ -30,6 +30,34 @@ Remaining actual-runtime acceptance: attach the isolated V3 EA, verify the accou
 margin mode and broker specifications, and observe sync on 8766. Compilation and
 synthetic regressions do not establish broker runtime acceptance.
 
+## Phase B — acquisition reliability (partial)
+
+The EA previously requested only 20,160 bars and advanced its shift counter before
+HTTP acknowledgement. Requests now use a stable timestamp cursor with a 548-day
+target and an 800,000-bar upper budget. Only HTTP success advances the cursor.
+The backend returns the oldest committed M1 timestamp per symbol on startup so
+restarted downloads continue from durable data. Repeated batches use existing
+bar upserts. Failed MT5 reads remain retryable and log the broker error.
+
+Read-only legacy V3 SQLite coverage on 2026-11-30:
+
+| Symbol | M1 bars | First stored timestamp | Last stored timestamp |
+|---|---:|---|---|
+| XAUUSD | 20,441 | 2026-11-09 08:47 | 2026-11-30 09:20 |
+| EURUSD | 20,441 | 2026-11-10 03:55 | 2026-11-30 09:20 |
+| GBPUSD | 20,441 | 2026-11-10 04:22 | 2026-11-30 09:20 |
+| USDJPY | 20,440 | 2026-11-10 04:23 | 2026-11-30 09:20 |
+
+These are stored epoch values rendered as dates, not independently verified UTC
+market timestamps. Broker server offset normalization still requires audit.
+The counts match the old acquisition budget; they do not establish broker limits.
+No MT5 history request was made during this read-only SQLite query.
+
+Focused history ingestion/resume/restart/deduplication test passed; focused bridge,
+simulator/API and pretraining tests passed (14 tests). Updated temporary EA compile:
+0 errors and 0 warnings. Actual deep retrieval, gap repair, historical spread quality,
+UTC audit and per-market coverage diagnostics remain pending.
+
 ## Remaining phases
 
 Historical backfill, manual paper settlement, human counterfactual persistence,

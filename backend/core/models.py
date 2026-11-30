@@ -198,6 +198,7 @@ class BrokerClose(BaseModel):
 
 
 class BridgeSyncRequest(BaseModel):
+    history_resume_requested: bool = False
     account: AccountState
     ticks: list[TickSnapshot] = Field(default_factory=list)
     closed_bars: list[Bar] = Field(default_factory=list)
@@ -215,6 +216,7 @@ class BridgeSyncRequest(BaseModel):
 
 
 class BridgeSyncResponse(BaseModel):
+    history_resume: dict[str, int] = Field(default_factory=dict)
     pending_close_ids: list[int] = Field(default_factory=list)
     commands: list[OrderCommand] = Field(default_factory=list)
     server_time_ms: int = Field(default_factory=utc_now_ms)

@@ -363,6 +363,20 @@ async def test_history_bars_backfill_and_clean_paper_reset(tmp_path):
         assert stored_ts == sorted(set(stored_ts))
         assert len(stored_ts) == 6
 
+        # A newly attached/restarted EA resumes from durable bar storage.
+        resume_req = BridgeSyncRequest(account=req.account, history_resume_requested=True)
+        resume = await orch.handle_bridge_sync(resume_req)
+        assert resume.history_resume == {"XAUUSD": base_ts - 1}
+        assert resume.commands == []
+        restarted = TradingOrchestrator(cfg, env, db, llm_router=LLMRouter(resolved=[]))
+        await restarted.initialize_from_storage()
+        resumed = await restarted.handle_bridge_sync(resume_req)
+        assert resumed.history_resume == resume.history_resume
+        repeated = await restarted.handle_bridge_sync(req)
+        assert repeated.commands == []
+        coverage = await db.get_bar_coverage()
+        assert coverage[0]["bars"] == 6
+
         # Seed one paper trade and one real MT5 trade, then call reset_paper_books
         now_s = int(time.time())
         paper_tr = TradeRecord(
