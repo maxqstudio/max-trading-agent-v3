@@ -110,6 +110,9 @@ def v3_api_port_is_available() -> bool:
     content = ENV_FILE.read_text(encoding="utf-8") if ENV_FILE.exists() else ""
     port_match = re.search(r"^V3_API_PORT=(\d+)$", content, flags=re.MULTILINE)
     port = int(port_match.group(1)) if port_match else 8766
+    if port != 8766:
+        print("[ERROR] V3_API_PORT must be 8766. No EA files were installed.")
+        return False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.bind(("127.0.0.1", port))
@@ -120,7 +123,7 @@ def v3_api_port_is_available() -> bool:
 
 
 def run_automated_tests(venv_py: Path) -> bool:
-    banner("4/5. Running Full Automated Verification Suite (16 Tests)")
+    banner("4/5. Running Full Automated Verification Suite")
     pytest_exe = ROOT / ".venv" / "Scripts" / "pytest.exe"
     cmd = [str(pytest_exe), "tests/", "-q"] if pytest_exe.exists() else [str(venv_py), "-m", "pytest", "tests/", "-q"]
     res = subprocess.run(cmd, cwd=ROOT)

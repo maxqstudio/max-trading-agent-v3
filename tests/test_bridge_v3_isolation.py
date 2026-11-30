@@ -126,3 +126,23 @@ def test_legacy_database_is_copied_without_modifying_source(tmp_path: Path) -> N
     with sqlite3.connect(target) as conn:
         assert conn.execute("SELECT value FROM history").fetchone() == ("kept",)
 
+
+def test_startup_rejects_non_v3_port_before_any_ea_installation(tmp_path, monkeypatch):
+    from scripts import setup_all, start_all
+    env_file = tmp_path / "fixture.env"
+    env_file.write_text("V3_API_PORT=8765\n")
+    monkeypatch.setattr(setup_all, "ENV_FILE", env_file)
+    monkeypatch.setattr(start_all, "ENV_FILE", env_file)
+    assert not setup_all.v3_api_port_is_available()
+    assert not start_all.v3_port_is_available()
+
+
+def test_runtime_rejects_wrong_port_before_database_migration(monkeypatch):
+    import pytest
+    from backend import main
+    monkeypatch.setattr(main, "EnvSettings", lambda: EnvSettings(api_port=8765, _env_file=None))
+    def forbidden(*args, **kwargs):
+        raise AssertionError("database migration must not run with a conflicting port")
+    monkeypatch.setattr(main, "copy_legacy_v3_database", forbidden)
+    with pytest.raises(ValueError, match="must be 8766"):
+        main.build_runtime()

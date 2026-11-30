@@ -1,4 +1,4 @@
-"""One click: check/repair the install, set up the AI key if needed, start the bot, open the dashboard.
+"""Check the V3 install, start paper/simulator mode, and open the dashboard.
 
 Run via start_all.bat (Windows) or `python scripts/start_all.py`.
 Safe by default: the bot starts in paper trading (SHADOW_ONLY) or the simulator. V3 bridge,
@@ -45,7 +45,7 @@ def ensure_install() -> Path:
         if not py.exists():
             raise SystemExit("  [ERROR] Could not create .venv. Make sure Python 3.11+ is installed, then try again.")
         return py
-    # Existing install: make sure new dependencies (e.g. the anthropic SDK) are present.
+    # Probe the active CPU runtime dependencies before starting.
     probe = subprocess.run([str(py), "-c", "import fastapi, sklearn"], cwd=ROOT, capture_output=True)
     if probe.returncode != 0:
         print("  Updating Python dependencies...")
@@ -148,6 +148,9 @@ def v3_port_is_available() -> bool:
     """Refuse duplicate or foreign services before installing the V3 EA."""
     host = env_value("V3_API_HOST") or "127.0.0.1"
     port = int(env_value("V3_API_PORT") or "8766")
+    if port != 8766:
+        print("  [ERROR] V3_API_PORT must be 8766 to match the V3 EA and dashboard.")
+        return False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.bind((host, port))
@@ -158,11 +161,10 @@ def v3_port_is_available() -> bool:
 
 
 def launch(py: Path, sim: bool) -> int:
-    live = env_value("V3_ALLOW_LIVE_TRADING").lower() == "true"
     token = env_value("V3_CONTROL_API_TOKEN")
     print("\n" + "-" * 64)
     print(f"  Mode        : {'SIMULATOR' if sim else 'MT5 BRIDGE (paper / SHADOW_ONLY until you change it in the dashboard)'}")
-    print(f"  Real money  : {'ALLOWED in V3 .env' if live else 'LOCKED (V3_ALLOW_LIVE_TRADING=false)'}")
+    print("  Real money  : LOCKED by V3 portfolio validation")
     if token:
         copied = copy_to_clipboard(token)
         where = "also copied to the clipboard" if copied else "full value in the .env file (V3_CONTROL_API_TOKEN)"
@@ -196,7 +198,7 @@ def main() -> int:
     if already_set_up() and "--setup" not in sys.argv:
         # Fast path: everything is in place, go straight to the dashboard.
         py = venv_python()
-        probe = subprocess.run([str(py), "-c", "import anthropic, fastapi, sklearn"], cwd=ROOT, capture_output=True)
+        probe = subprocess.run([str(py), "-c", "import fastapi, sklearn"], cwd=ROOT, capture_output=True)
         if probe.returncode != 0:
             print("  Updating Python dependencies...")
             subprocess.run([str(py), "-m", "pip", "install", "-q", "-e", ".[dev]"], cwd=ROOT, check=False)

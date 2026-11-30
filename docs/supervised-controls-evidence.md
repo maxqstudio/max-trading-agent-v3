@@ -294,3 +294,25 @@ Validation: full suite at pre-range-guard tree **397 passed in 51.20s**. After a
 the range guards: focused history/bridge/installer **19 passed** and temporary EA
 compile **0 errors, 0 warnings**. GitHub Actions at `ea2b23a` independently reported
 tests, frontend-build and secret-scan success. Final-head checks remain pending.
+
+## Phase H progress — startup contract and regression
+
+README and `.env.example` now describe the active V3 architecture, paper workflow,
+book identity, historical limits, diagnostics and validation commands. LLM provider
+setup instructions/keys were removed from the active template; legacy modules remain
+isolated. Startup no longer probes the retired provider SDK as a runtime dependency.
+Real-money startup messaging reflects the V3 validation lock.
+
+The runtime and installer preflights refuse non-8766 ports before database migration
+or EA installation, preventing a configurable backend port from diverging from the
+fixed EA/proxy identity. Standalone synthetic fixture port 8878 remains separate.
+
+Full regression on this implementation tree: **400 passed in 51.21s**. The added
+CPU-fitting concurrency test runs HistGradientBoostingRegressor in an executor while
+paper manual close and counterfactual settlement complete, and verifies the previous
+model reference remains unchanged. Focused startup/manual/lifecycle tests **29 passed**.
+`python -m backend.main --port 8765` rejected the conflicting port before startup;
+`git diff --check` passed. V2 worktree remained clean on its existing branch.
+Final-head GitHub checks, remaining interaction/accessibility audit and requirement
+completion audit are still pending. Actual 12–18 month coverage and Owner-forward
+training acceptance are not claimed.

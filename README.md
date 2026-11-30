@@ -1,86 +1,109 @@
-# Max Trading Agent v2
+# Max Trading Agent V3 Lite
 
-**Battle-Ready Autonomous Self-Improving MT5 Scalping Agent** (`XAUUSD`, `EURUSD`, `GBPUSD`, `USDJPY` — M1/M5) featuring a **4-Pillar Full Hybrid AI Brain** (**Lightweight NumPy 1D-CNN DL** + **Calibrated HistGradientBoosting ML** + **Dual RL [Contextual Thompson Bandit + Q-Learning Dynamic Exit]** + **LLM Post-Mortem Reflection**), guarded by a **4-Stage Anti-Overfit Champion/Challenger Gate**, a **Zero-DLL Idempotent MQL5 Execution Bridge**, an **Institutional Quant Cockpit Web Dashboard**, and a **Telegram Control Bot**.
+CPU-only Quant trading research and paper supervision for XAUUSD, EURUSD, GBPUSD
+and USDJPY. Seven existing Quant strategies feed one Shared ML
+`HistGradientBoostingRegressor`, which estimates realized net R after costs for
+Normal and Fixed Hit & Run. A deterministic orchestrator chooses the exit style
+or No Trade. Active runtime uses no LLM, CNN, deep learning, RL or Bandit.
 
-## Quick Start: `start_all.bat` (Windows)
+This is a development draft. Model availability, failed research gates and data
+coverage are reported explicitly. Positive OOS edge has not been established by
+this change. Real-money entry remains locked by V3 portfolio validation.
 
-Double-click **`start_all.bat`**. The first time it installs everything (venv, dependencies, dashboard, MT5 EA, tests), creates the security tokens, offers to set up your Claude/Gemini/OpenAI key, asks Simulator or MT5 bridge, then starts the bot and opens the dashboard (the login token is copied to your clipboard). Every run after that goes **straight to the dashboard**. Run `start_all.bat --setup` to change mode or redo setup. It always starts in paper trading / simulator; real money stays locked unless you set `ALLOW_LIVE_TRADING=true` in `.env` yourself.
+## Windows startup
 
-## One-Click Setup & Launch (Windows)
+Run `start_all.bat` for setup and startup. It generates independent V3 credentials,
+checks dependencies and frontend, then offers Simulator or MT5 paper bridge mode.
+`start_all.bat --setup` repeats configuration. `setup_and_test.bat` also runs the
+full regression suite. Neither requires an AI provider key.
 
-After cloning on any Windows PC (or VPS):
+- Dashboard and bridge: `http://127.0.0.1:8766`.
+- EA: `MaxTradingBridgeLiteV3.mq5` / `.ex5`; magic `202603`.
+- Credentials: `V3_BRIDGE_AUTH_TOKEN` and `V3_CONTROL_API_TOKEN` in local `.env`.
+- Data: `data/max_agent_lite_v3.db`, `data/snapshots_v3`,
+  `data/kill_switch_v3.json`. Simulator has separate suffixed paths.
+
+The installer writes only V3 EA/preset filenames. Existing legacy V3
+`data/max_agent.db` is copied through a non-destructive SQLite backup when the
+isolated database does not exist. Original history remains intact. V2 is a separate
+repository and is not modified. Port 8766 is fixed for the V3 runtime.
+
+For MT5 paper observation, allow WebRequest to `http://127.0.0.1:8766` and attach
+`MaxTradingBridgeLiteV3` to one chart. Keep dashboard mode **Paper (no orders)**.
+The historical `start_mt5_live.bat` filename now launches the paper bridge; it is
+not an instruction to enable real-money trading. See [MT5 setup](mql5/README_MT5_SETUP.md).
+
+## Owner paper workflow
+
+Execution Cockpit shows independent Quant Normal, Quant Fixed Hit & Run, Raw Normal,
+Raw Fixed Hit & Run and Shared ML books. Shared ML abstains without a valid model;
+Quant books continue collecting experience.
+
+Use **Close** for one position ID, or **Close All Paper** for a confirmed market,
+book or all-paper selection. Confirmation identifies the positions/books and
+floating P&L. Settlement uses the executable Bid/Ask plus the existing slippage
+and commission policy. Journal, Experience Hub and paper balance/position snapshot
+commit atomically. Broker flattening is a separate control.
+
+Each Owner close records an immutable intervention snapshot. A persistent virtual
+position continues the original policy using subsequent observations. It has no
+paper balance or broker authority. Completed comparisons report:
+
+`Human Exit Advantage R = Manual Exit Net R - Original Policy Net R`
+
+Unfinished observations stay pending; unobserved market intervals are censored.
+Manual exits are research-only exit targets, excluded from original-policy entry
+labels. Compatible completed original-policy outcomes can enter the scheduled
+paired dataset. Training is batched, normally every 24 hours, with minimum new-data,
+chronology, rolling walk-forward, final holdout and portfolio gates. Previous valid
+models remain available while fitting or after a failed candidate.
+
+Brain, Training Ground, Performance Report and Trade Forensics show actual filtered
+human comparisons, eligibility, consumption lineage and scheduler state. The trace
+contains intervention/dataset/model/fold identifiers; absent evidence is unavailable.
+
+## Market Watch
+
+Select Single Market or Quad Market (2×2). Each panel has independent symbol and
+book overlays. Enlarge one panel, expand Market Watch, and restore without losing
+other panel settings. Mobile quad stacks within a bounded scroll area. All charts
+reuse one telemetry connection; hidden charts pause drawing and static layers cache.
+
+## Historical coverage and evidence limits
+
+M1 backfill targets 548 calendar days with timestamp cursors, acknowledged batches,
+restart resume and bounded gap queries. Data is deduplicated in existing storage.
+Training Ground reports actual date span, spread quality and observed gaps per market.
+Session/weekend gaps are not automatically classified as missing market data.
+Current server-offset display conversion does not certify historical DST alignment.
+
+Actual MT5 read-only probes on 2026-11-30 found a 100,000-bar terminal limit and
+valid week windows 90 days ago. Older requests returned out-of-range boundary bars;
+these are rejected. This does not establish a broker history limit. Full 12–18 month
+coverage and actual Owner-forward learning acceptance remain unverified.
+
+- [Phase evidence and remaining acceptance](docs/supervised-controls-evidence.md)
+- [Sanitized actual MT5 probe](docs/mt5-history-readonly-evidence.json)
+- [Shared ML audit](docs/ml-continuous-learning-audit.md)
+- [Shared ML validation](docs/ml-continuous-learning-validation.md)
+- [Earlier migration history](docs/v3-lite-migration.md)
+
+## Development checks
 
 ```powershell
-git clone https://github.com/maxqstudio/max-trading-agent-v2.git
-cd max-trading-agent-v2
+.\.venv\Scripts\python.exe -m pytest -q
+npm --prefix frontend run build
+git diff --check
 ```
 
-1. **Double-click `setup_and_test.bat`** (runs `scripts/setup_all.py`):
-   - Automatically creates `.env` with a strong random `BRIDGE_AUTH_TOKEN`
-   - Creates `.venv` and installs all Python dependencies (`fastapi`, `numpy`, `scikit-learn`, `aiosqlite`, `pytest`, etc.)
-   - Installs & builds the React **Institutional Quant Cockpit** (`frontend/dist`)
-   - Auto-detects MetaTrader 5, deploys `MaxTradingBridge.mq5` with your matching `BRIDGE_AUTH_TOKEN` pre-filled, and compiles `MaxTradingBridge.ex5` via `metaeditor64.exe`
-   - `start_all.bat` (MT5 mode) and `start_mt5_live.bat` re-check this on every start: when the repo EA or your token changed, the old copy is saved as `.bak`, the new one is copied and recompiled. MetaEditor is found through the terminal's `origin.txt`, so broker builds work too. Manual run: `python scripts/mt5_ea.py`.
-   - Runs the full automated `pytest` verification suite (16 tests)
+For reproducible browser checks with synthetic market data and a temporary database:
 
-2. **Test immediately in Built-in Simulator Mode (No MT5 needed)**:
-   - Double-click **`start_simulator.bat`** → opens **`http://127.0.0.1:8765`**
+```powershell
+.\.venv\Scripts\python.exe -m scripts.smoke_supervision_ui
+```
 
-3. **Run Live with MetaTrader 5 (Demo Account First!)**:
-   - In MT5: **Tools → Options → Expert Advisors** → check *Allow Algorithmic Trading* + *Allow WebRequest for listed URL* → add `http://127.0.0.1:8765`
-   - Double-click **`start_mt5_live.bat`** → opens **`http://127.0.0.1:8765`**
-   - In MT5 Navigator, drag **`MaxTradingBridge`** onto 1 chart (`XAUUSD` M1). Token is already pre-configured. Broker symbol names are detected automatically (e.g. `XAUUSD.m`, `XAUUSDm`, `pro.XAUUSD`): the EA learns the prefix/suffix from the chart, skips watchlist symbols the broker doesn't offer, and also trades the chart's own symbol. Symbols the EA sends that aren't in `config/default.yaml` are picked up by the backend automatically. If a sync fails, the Experts tab and the chart say why (URL not allowed, wrong token, backend not running).
-
-## Dashboard Setup page
-
-Sidebar **Setup (AI, Supervisor)**: paste an API key, click **Cek model** to pull the model list from the provider (works for Ollama / llama.cpp too), pick the main, fast and fallback models, and order the providers (first answers, the rest are fallbacks). A failing model first falls back to the same provider's fallback models, then to the next provider. Keys are written only to your local `.env` and are shown masked. Supervisor settings are saved to `config/local.yaml` (git-ignored). `ALLOW_LIVE_TRADING`, the tokens and the trading mode at start-up cannot be changed from the browser.
-
-## AI Providers (Claude first)
-
-Double-click **`llm_setup.bat`** (or `python scripts/llm_setup.py`): pick providers in order, paste keys, accept or change the models, and it tests each connection. Everything is written to your local `.env` only.
-
-| Provider | Key in `.env` | Notes |
-|---|---|---|
-| Claude (default, 1st) | `ANTHROPIC_API_KEY` | Official SDK, structured outputs, tool use, prompt caching, refusal fallback. `ANTHROPIC_MODEL=claude-opus-5-5` (reflection), `ANTHROPIC_FAST_MODEL=claude-haiku-5-5` (scalping supervisor) |
-| Gemini (2nd) | `GEMINI_API_KEY` | Set `GEMINI_MODEL` to the exact id you use |
-| OpenAI (3rd) | `OPENAI_API_KEY` | |
-| OpenRouter, Groq, DeepSeek, Mistral, xAI, Together | `<NAME>_API_KEY` | OpenAI-compatible presets |
-| Ollama, llama.cpp | none | Local and free; `OLLAMA_BASE_URL` / `LLAMACPP_BASE_URL` |
-| Custom | `CUSTOM_BASE_URL`, `CUSTOM_MODEL`, `CUSTOM_API_KEY` | Any OpenAI-compatible server |
-
-`LLM_PROVIDER_CHAIN=anthropic,gemini,openai` sets the order; the next provider is tried when one fails or times out, and the deterministic quant reflector is the last resort. `GET /api/llm/status` shows the chain, masked keys, latency and spend; `POST /api/llm/test` pings each provider.
-
-LLM suggestions can never raise risk: patches are whitelisted, clamped, capped at a 20% step, risk-increasing directions are discarded, and every change still has to pass walk-forward + Monte Carlo + shadow trading before a human approves it.
-
-## Claude Trade Supervisor (veto layer)
-
-Every trade the quant engine wants to take (strategy → bandit → ML filter → risk-sized) is sent to the supervisor before it reaches MT5. It answers **APPROVE**, **REDUCE** (0.25–0.9× size) or **REJECT** with a one-line reason that shows up in the dashboard decision log. It can never enlarge a trade, move SL/TP or open anything by itself.
-
-Tuned for M1 scalping (`supervisor:` in `config/default.yaml`):
-- one call with a compact (~400 token) context, `ANTHROPIC_FAST_MODEL` (default `claude-haiku-5-5`) at `effort: low`, 6 s timeout; it runs off the bridge loop so the EA never waits
-- `on_unavailable: block` (default) skips the trade if the model is slow, down, invalid or over budget; `allow` trades without a veto instead
-- after the answer, kill switch / pause / open position / price drift (`max_price_drift_atr`) are re-checked
-- `max_calls_per_hour` and `daily_budget_usd` cap spend; `GET /api/llm/status` shows approve/reduce/reject counts and spend
-- `review_in_shadow: true` lets you judge the supervisor on paper trades before going live
-
-## Safety Rails (read before trading real money)
-
-- **Paper trading by default.** `trading_mode: SHADOW_ONLY` logs and shadow-tracks every validated setup but sends nothing to MT5.
-- **Real money is opt-in in `.env` only.** New entries on a real account are refused unless `ALLOW_LIVE_TRADING=true` **and** the mode is `MT5_LIVE` (switching to it also needs the confirmation code `LIVE`). The dashboard, Telegram and the LLM cannot flip this flag.
-- **Persistent kill switch.** `FLATTEN_KILL` is written to `data/kill_switch.json` and survives restarts. Pause/resume cannot clear it; release it explicitly (dashboard → type `RELEASE`, or Telegram `/unkill confirm`). The engine stays paused after release.
-- **Authenticated control API.** Everything under `/api` except `/api/health` needs `X-Control-Token` (`CONTROL_API_TOKEN` in `.env`, generated by setup). CORS only allows the local dashboard, so other websites cannot drive the bot.
-- **No secrets in git.** `.env`, compiled `.ex5` files and key files are git-ignored; empty or placeholder tokens are rejected; CI runs gitleaks on every push/PR. Optional local hook: `pip install pre-commit && pre-commit install`.
-
-See [mql5/README_MT5_SETUP.md](mql5/README_MT5_SETUP.md) for detailed MT5 configuration and [config/default.yaml](config/default.yaml) for risk, shields, and evolution settings.
-
-## Training Ground and Evolution
-
-MT5 backfill and CSV imports feed the same M1 `bars` table. Training Ground replays the bars into `experiences` as `BACKTEST` (0.30×). The four Paper books write `PAPER` (0.85×), the Challenger arenas write `SHADOW` (0.85×), and EA 2.22 supplies confirmed broker closes for `LIVE` (1.00×). Paper, Shadow, and MT5 capture model features at entry. Legacy journal records without entry features remain available in the journal.
-
-Evolution uses closed bars for the 1D-CNN and labeled experiences for the ML meta-labeler. It multiplies each source weight by exponential recency decay. Both trade timestamps must fall within the training cutoff. Model selection uses a separate window from the final OOS and Monte Carlo gate.
-
-Run Training Ground or Evolution from the dashboard to stage eligible candidates. Passing OOS and Monte Carlo opens Shadow Arena. A candidate that passes Shadow Arena becomes `PENDING_APPROVAL` for the operator. Promotion and rollback switch the versioned configuration and DL/ML bundle together. The offline CLI produces the audit report. Simulator runs use separate database and snapshot paths.
-
-## Offline historical RL research
-
-Phase 02 provides deterministic historical replay into isolated candidate bandit, exit-Q, exit-style, hitrun and filter policies. Use `scripts/replay_rl.py` with a read-only source database, explicit UTC period and separate artifact database. It supports checkpoint/resume and frozen later-period baseline/candidate comparisons. Artifacts cannot activate a Champion or authorize broker orders. See [Phase 02 usage, evidence and limitations](docs/phase02-historical-rl-replay.md).
+The fixture runs at port 8878 with explicitly synthetic credentials. It does not
+load Owner configuration or connect to MT5. Its results are not market evidence.
+The optional `scripts/audit_mt5_history_readonly.py` probe requires the official
+MetaTrader5 package in a separate compatible Windows Python environment; it reads
+an already-running terminal and never invokes order APIs.

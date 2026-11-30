@@ -32,6 +32,8 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
         if not value.is_absolute():
             setattr(config.app, field, str(PROJECT_ROOT / value))
     env = EnvSettings()
+    if env.api_port != 8766:
+        raise ValueError("V3_API_PORT must be 8766 to match the isolated V3 EA and frontend")
     if sim_mode:
         config.app.trading_mode = TradingMode.SIMULATOR
         db_file = Path(config.app.database_path)
@@ -137,6 +139,8 @@ def main() -> None:
     parser.add_argument("--host", default=None, help="Bind host override")
     parser.add_argument("--port", type=int, default=None, help="Bind port override")
     args = parser.parse_args()
+    if args.port is not None and args.port != 8766:
+        parser.error("V3 bridge port is fixed at 8766; use the isolated UI fixture for alternate-port tests")
 
     app, _, env = build_runtime(sim_mode=args.sim, config_path=args.config)
     host = args.host or env.api_host

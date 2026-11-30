@@ -284,3 +284,35 @@ async def test_completed_original_policy_pair_enters_shared_dataset_with_lineage
     await arena.db.close()
     await arena.db.connect()
     assert await arena.db.list_human_training_consumption() == ledger
+
+
+async def test_paper_close_and_counterfactual_continue_during_cpu_fitting(arena):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import numpy as np
+    from sklearn.ensemble import HistGradientBoostingRegressor
+    entered, release = threading.Event(), threading.Event()
+    def fit():
+        entered.set()
+        assert release.wait(10)
+        x = np.arange(800, dtype=float).reshape(200, 4) / 800
+        return HistGradientBoostingRegressor(max_iter=10, early_stopping=False).fit(x, np.sin(x[:, 0]))
+    p = position()
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    previous_model = arena.shared_preview_model
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        arena.training_executor = executor
+        task = asyncio.create_task(arena._training_compute(fit))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            result = await asyncio.wait_for(arena.close_paper_position(arena._paper_position_id("hitrun", p)), 3)
+            assert result["status"] == "CLOSED"
+            tick = arena.ticks[p.symbol].model_copy(update={"bid": 105, "ask": 105.2, "timestamp_ms": arena.ticks[p.symbol].timestamp_ms+1000})
+            await asyncio.wait_for(arena._update_paper_positions_on_tick(tick, int(time.time())+1), 3)
+            assert (await arena.db.list_human_interventions())[0]["status"] == "COMPLETE"
+            assert not task.done()
+            assert arena.shared_preview_model is previous_model
+        finally:
+            release.set()
+            model = await task
+        assert len(model.predict([[0, 0, 0, 0]])) == 1
