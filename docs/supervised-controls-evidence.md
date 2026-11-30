@@ -91,6 +91,39 @@ book accounting, restart recovery, concurrent duplicate/manual/SL settlement,
 persistence failure, stale quotes, authentication, close-all scope and partial failure.
 Browser interaction and responsive acceptance remain pending.
 
-Human immutable intervention snapshots, original-policy counterfactual tracking,
-human diagnostics and supervised ingestion are not yet implemented. This remains
-a development draft, not complete human-supervision acceptance.
+This remains a development draft, not complete human-supervision acceptance.
+
+## Phase D — human intervention and counterfactual tracking
+
+Manual settlement now inserts an immutable human snapshot and manual outcome in
+the same database transaction as the paper journal/account settlement. Persistent
+counterfactual state advances independently using subsequent observed ticks. It
+uses the same exit-decision and execution-value functions as automatic paper exits,
+with the effective exit policy, broker specification and cost policy frozen at
+intervention time. It never enters broker commands, paper balance or exposure.
+
+Snapshots include entry provenance/features/schema, original bracket when available,
+current bracket, executable quote, causal closed-bar indicators, entry/exit regime,
+holding time, MFE/MAE, costs and planned-loss denominator. Missing legacy original
+brackets/indicators remain unavailable. A missing entry planned loss is explicitly
+marked reconstructed from paper risk and commission; it is not silently presented
+as an original entry snapshot. Future bars are excluded from close indicators.
+
+Comparison statuses are PENDING, COMPLETE or CENSORED. A tick observation gap over
+120 seconds censors the comparison without inventing a close label. This threshold
+is an observation-integrity rule, not a trading timeout. Completed comparisons
+report manual minus original-policy net R and human/robot/equivalent classification.
+
+Experience Hub exposes actual filtered summary and records through authenticated
+`GET /paper/human-experiences`, with symbol, strategy, style, regime and date filters.
+Manual exit targets remain research-only: no exit model or autonomous exit policy
+was added. Eligible exit training and consumption are explicitly zero with the
+research gate reason. Completed original-policy outcome integration into scheduled
+entry training is the next Phase E task.
+
+Validation: full regression **389 passed in 49.65s** before the diagnostic-view
+addition; afterward **34 focused manual/experience-integrity tests passed**.
+Tests cover immutable snapshots, restart, pending/completed/censored outcomes,
+fixed bracket/spec/cost isolation, no ledger/broker effects, deduplication, atomic
+rollback, future-bar exclusion, comparison arithmetic and diagnostic filtering.
+Actual Owner-intervention runtime evidence and frontend diagnostics remain pending.

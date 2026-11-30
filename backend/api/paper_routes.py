@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.core.models import TradeRecord
@@ -58,6 +58,16 @@ def summarize(trades: list[TradeRecord], start_equity: float) -> dict[str, Any]:
 
 
 def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
+    @api.get("/paper/human-experiences")
+    async def human_experiences(symbol: str | None = None, strategy: str | None = None,
+            style: Literal["normal", "hitrun"] | None = None, regime: str | None = None,
+            start_utc: int | None = Query(default=None, ge=0),
+            end_utc: int | None = Query(default=None, ge=0)) -> dict[str, Any]:
+        if start_utc is not None and end_utc is not None and start_utc > end_utc:
+            raise HTTPException(422, "Date range is reversed")
+        return await orch.experiences.human_supervision_view(symbol=symbol, strategy=strategy,
+            style=style, regime=regime, start_utc=start_utc, end_utc=end_utc, include_records=True)
+
     @api.post("/paper/close")
     async def close_paper(req: PaperCloseRequest) -> dict[str, Any]:
         return await orch.close_paper_position(req.position_id)

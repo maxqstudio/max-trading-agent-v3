@@ -117,3 +117,120 @@ async def test_authenticated_close_all_scope_and_partial_failure(arena):
     assert "XAUUSD" in arena.paper_books["raw"].positions
     assert "EURUSD" in arena.paper_books["normal"].positions
     assert "XAUUSD" not in arena.paper_books["normal"].positions
+
+
+async def test_human_snapshot_counterfactual_restart_and_independent_ledger(arena):
+    p = position()
+    p.learning_context = {"original_bracket": {"sl": 98, "tp": 105}}
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    pid = arena._paper_position_id("hitrun", p)
+    await arena.close_paper_position(pid)
+    rows = await arena.db.list_human_interventions()
+    assert len(rows) == 1 and rows[0]["status"] == "PENDING"
+    original_snapshot = rows[0]["snapshot"]
+    assert original_snapshot["original_bracket"] == {"sl": 98, "tp": 105}
+    assert rows[0]["manual"]["exit_source"] == "MANUAL_OWNER_CLOSE"
+    paper_equity = arena.paper_books["hitrun"].equity
+    restarted = TradingOrchestrator(arena.config, arena.env, arena.db)
+    await restarted.initialize_from_storage()
+    tick = arena.ticks[p.symbol].model_copy(update={"bid": 103, "ask": 103.2, "timestamp_ms": arena.ticks[p.symbol].timestamp_ms+1000})
+    await restarted._update_paper_positions_on_tick(tick, int(time.time())+1)
+    assert (await arena.db.list_human_interventions())[0]["status"] == "PENDING"
+    tick = tick.model_copy(update={"bid": 105, "ask": 105.2, "timestamp_ms": tick.timestamp_ms+1000})
+    await restarted._update_paper_positions_on_tick(tick, int(time.time())+2)
+    row = (await arena.db.list_human_interventions())[0]
+    assert row["snapshot"] == original_snapshot
+    assert row["status"] == "COMPLETE"
+    assert row["outcome"]["exit_reason"] == "TP"
+    assert row["outcome"]["source"] == "COUNTERFACTUAL_VIRTUAL"
+    assert row["outcome"]["comparison"] == "ROBOT_EXIT_BETTER"
+    assert row["outcome"]["human_advantage_r"] == pytest.approx(row["manual"]["net_r"]-row["outcome"]["net_r"])
+    assert restarted.paper_books["hitrun"].equity == paper_equity
+    assert len(await arena.db.list_trades()) == 1
+    await restarted._update_paper_positions_on_tick(tick, int(time.time())+2)
+    assert (await arena.db.list_human_interventions())[0] == row
+    assert not restarted.order_sm.pop_commands_for_dispatch()
+
+
+async def test_human_counterfactual_observation_gap_is_censored(arena):
+    p = position()
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    await arena.close_paper_position(arena._paper_position_id("hitrun", p))
+    tick = arena.ticks[p.symbol].model_copy(update={"bid": 110, "ask": 110.2, "timestamp_ms": arena.ticks[p.symbol].timestamp_ms+180000})
+    await arena._update_paper_positions_on_tick(tick, int(time.time())+180)
+    row = (await arena.db.list_human_interventions())[0]
+    assert row["status"] == "CENSORED"
+    assert row["outcome"]["net_r"] is None
+    assert row["outcome"]["reason"] == "UNOBSERVED_MARKET_INTERVAL"
+
+
+async def test_failed_human_transaction_has_no_partial_close(arena, monkeypatch):
+    p = position()
+    arena.paper_books["normal"].positions[p.symbol] = p
+    await arena._save_paper()
+    def bad(*args, **kwargs):
+        return {"intervention_id": "broken", "snapshot": {}, "manual": {}}
+    monkeypatch.setattr(arena, "_human_intervention", bad)
+    with pytest.raises(KeyError):
+        await arena.close_paper_position(arena._paper_position_id("normal", p))
+    assert await arena.db.list_trades() == []
+    assert await arena.db.list_human_interventions() == []
+    assert arena.paper_books["normal"].positions[p.symbol] is p
+    stored = await arena.db.get_kv("paper_books_v3_fixed")
+    assert len(stored["normal"]["positions"]) == 1
+
+
+async def test_counterfactual_freezes_fixed_bracket_costs_and_spec(arena):
+    p = position(Side.SELL)
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    await arena.close_paper_position(arena._paper_position_id("hitrun", p))
+    original = (await arena.db.list_human_interventions())[0]
+    arena.specs[p.symbol].tick_value = 1000
+    arena.config.paper.hit_run.fixed_tp_money = 99999
+    tick = arena.ticks[p.symbol].model_copy(update={"bid": 94.8, "ask": 95, "timestamp_ms": arena.ticks[p.symbol].timestamp_ms+1000})
+    await arena._update_paper_positions_on_tick(tick, int(time.time())+1)
+    result = (await arena.db.list_human_interventions())[0]
+    assert result["status"] == "COMPLETE"
+    assert result["outcome"]["exit_reason"] == "TP"
+    assert result["state"]["position"]["tp"] == 95
+    assert result["state"]["position"]["sl"] == 102
+    assert result["outcome"]["net_money"] < 100
+    assert result["snapshot"] == original["snapshot"]
+
+
+async def test_human_features_exclude_future_bars_and_manual_deduplicates(arena):
+    from backend.core.models import Bar
+    p = position()
+    now = int(time.time())
+    arena.bars[p.symbol].append(Bar(symbol=p.symbol, timestamp=now+3600, open=500, high=501, low=499, close=500))
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    pid = arena._paper_position_id("hitrun", p)
+    await asyncio.gather(arena.close_paper_position(pid), arena.close_paper_position(pid))
+    rows = await arena.db.list_human_interventions()
+    assert len(rows) == 1
+    assert rows[0]["snapshot"]["close_indicators"] is None
+    assert rows[0]["snapshot"]["last_closed_bar_utc"] is None
+
+
+async def test_human_diagnostics_filters_and_research_target_gate(arena):
+    p = position()
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    await arena.close_paper_position(arena._paper_position_id("hitrun", p))
+    before = await arena.experiences.human_supervision_view(symbol="XAUUSD", style="hitrun")
+    assert before["manual_closes"] == 1
+    assert before["pending_counterfactuals"] == 1
+    assert before["status"] == "INSUFFICIENT_EVIDENCE"
+    assert before["average_human_advantage_r"] is None
+    assert before["eligible_exit_training_experiences"] == 0
+    assert before["exit_experiences_consumed"] == 0
+    tick = arena.ticks[p.symbol].model_copy(update={"bid": 105, "ask": 105.2, "timestamp_ms": arena.ticks[p.symbol].timestamp_ms+1000})
+    await arena._update_paper_positions_on_tick(tick, int(time.time())+1)
+    after = await arena.experiences.human_supervision_view()
+    assert after["completed_comparisons"] == 1
+    assert after["robot_better"] == 1
+    assert after["average_human_advantage_r"] < 0
+    assert after["rejected_exit_training"]["exit_target_research_only"] == 1
+    assert (await arena.experiences.human_supervision_view(symbol="EURUSD"))["manual_closes"] == 0
+    assert (await arena.experiences.human_supervision_view(strategy="not_this_strategy"))["manual_closes"] == 0
+    assert (await arena.experiences.human_supervision_view(style="normal"))["manual_closes"] == 0
+    assert (await arena.experiences.human_supervision_view(start_utc=int(time.time())+500))["manual_closes"] == 0

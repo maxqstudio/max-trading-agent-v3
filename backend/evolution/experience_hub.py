@@ -143,11 +143,13 @@ class UnifiedExperienceHub:
         features: Sequence[float] | np.ndarray | None = None,
         journal: bool = False,
         kv_updates: dict[str, Any] | None = None,
+        human_intervention: dict[str, Any] | None = None,
     ) -> None:
         """Record a single closed experience from LIVE, PAPER, SHADOW, or BACKTEST."""
         row = self._to_row(trade, source=source, book=book, features=features)
         if journal:
-            await self.db.save_trade(trade, experience=row, kv_updates=kv_updates)
+            await self.db.save_trade(trade, experience=row, kv_updates=kv_updates,
+                                     human_intervention=human_intervention)
         else:
             await self.db.save_experience(row)
 
@@ -165,6 +167,42 @@ class UnifiedExperienceHub:
             for trade, vector in zip(trades, features, strict=True)
         ]
         await self.db.append_backtest_experiences(rows)
+
+    async def human_supervision_view(self, *, symbol=None, strategy=None, style=None,
+                                     regime=None, start_utc=None, end_utc=None, include_records=False):
+        rows = await self.db.list_human_interventions()
+        selected = []
+        for row in rows:
+            snap = row["snapshot"]
+            if ((symbol and snap["symbol"] != symbol) or (strategy and snap["strategy"] != strategy)
+                    or (style and snap["style"] != style) or (regime and snap["entry_regime"] != regime)
+                    or (start_utc is not None and snap["decision_time_utc"] < start_utc)
+                    or (end_utc is not None and snap["decision_time_utc"] > end_utc)):
+                continue
+            selected.append(row)
+        complete = [r for r in selected if r["status"] == "COMPLETE"]
+        comparisons = Counter(r["outcome"]["comparison"] for r in complete)
+        result = {
+            "status": "AVAILABLE" if complete else "INSUFFICIENT_EVIDENCE",
+            "manual_closes": len(selected), "completed_comparisons": len(complete),
+            "pending_counterfactuals": sum(r["status"] == "PENDING" for r in selected),
+            "censored_counterfactuals": sum(r["status"] == "CENSORED" for r in selected),
+            "human_better": comparisons["HUMAN_EXIT_BETTER"], "robot_better": comparisons["ROBOT_EXIT_BETTER"],
+            "equivalent": comparisons["EQUIVALENT"],
+            "average_human_advantage_r": sum(r["outcome"]["human_advantage_r"] for r in complete)/len(complete) if complete else None,
+            "manual_net_money": sum(r["manual"]["net_money"] for r in selected),
+            "compared_manual_net_money": sum(r["manual"]["net_money"] for r in complete),
+            "original_policy_net_money": sum(r["outcome"]["net_money"] for r in complete) if complete else None,
+            "eligible_exit_training_experiences": 0, "exit_experiences_consumed": 0,
+            "exit_training_gate": "RESEARCH_ONLY_EXIT_TARGET_OWNER_APPROVAL_REQUIRED",
+            "last_human_dataset_watermark": None,
+            "rejected_exit_training": {"pending_outcome": sum(r["status"] == "PENDING" for r in selected),
+                "censored_outcome": sum(r["status"] == "CENSORED" for r in selected),
+                "exit_target_research_only": len(complete)},
+        }
+        if include_records:
+            result["records"] = selected
+        return result
 
     async def get_stats(self) -> dict[str, Any]:
         """Per-source experience counts, win rates, avg R, and configured trust weights."""
@@ -194,6 +232,7 @@ class UnifiedExperienceHub:
                 }
             )
         return {
+            "human_supervision": await self.human_supervision_view(),
             "last_dataset": self.last_dataset,
             "total": total_all,
             "with_features": total_features,

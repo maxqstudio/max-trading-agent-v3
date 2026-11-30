@@ -90,6 +90,18 @@ CREATE TABLE IF NOT EXISTS kv_state (
     updated_at_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS human_interventions (
+    intervention_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    manual_json TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    outcome_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS human_pending_symbol ON human_interventions(status, symbol);
+
 CREATE TABLE IF NOT EXISTS snapshots (
     version_id TEXT PRIMARY KEY,
     created_at_ms INTEGER NOT NULL,
@@ -283,7 +295,8 @@ class Database:
         return [dict(r) for r in rows]
 
     async def save_trade(self, trade: TradeRecord, *, experience: tuple[Any, ...] | None = None,
-                         kv_updates: dict[str, Any] | None = None) -> None:
+                         kv_updates: dict[str, Any] | None = None,
+                         human_intervention: dict[str, Any] | None = None) -> None:
         if experience is None:
             await self._write_trade(self.conn, trade)
             await self.conn.commit()
@@ -292,6 +305,13 @@ class Database:
             await self._write_trade(conn, trade)
             await conn.execute(self._INSERT_EXPERIENCE, experience)
             await conn.execute("INSERT OR IGNORE INTO experience_lineage VALUES (?, ?)", (experience[0], experience[-1]))
+            if human_intervention is not None:
+                h = human_intervention
+                await conn.execute("""INSERT INTO human_interventions
+                    (intervention_id, symbol, snapshot_json, manual_json, state_json, updated_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (h["intervention_id"], trade.symbol, json.dumps(h["snapshot"]),
+                     json.dumps(h["manual"]), json.dumps(h["state"]), trade.close_time * 1000))
             for key, value in (kv_updates or {}).items():
                 await conn.execute("INSERT OR REPLACE INTO kv_state (key, value_json, updated_at_ms) VALUES (?, ?, ?)",
                                    (key, json.dumps(value), trade.close_time * 1000))
@@ -428,6 +448,33 @@ class Database:
             d["metadata"] = json.loads(d.pop("metadata_json") or "{}")
             out.append(DecisionEvent.model_validate(d))
         return out
+
+    async def list_human_interventions(self, *, pending_symbol: str | None = None) -> list[dict]:
+        where = "WHERE status = 'PENDING' AND symbol = ?" if pending_symbol else ""
+        cursor = await self.conn.execute(
+            f"SELECT * FROM human_interventions {where} ORDER BY updated_at_ms, intervention_id",
+            (pending_symbol,) if pending_symbol else (),
+        )
+        rows = []
+        for raw in await cursor.fetchall():
+            row = dict(raw)
+            for key in ("snapshot", "manual", "state", "outcome"):
+                value = row.pop(key + "_json")
+                row[key] = json.loads(value) if value else None
+            rows.append(row)
+        return rows
+
+    async def advance_human_intervention(self, intervention_id: str, *, state: dict,
+                                         status: str = "PENDING", outcome: dict | None = None,
+                                         updated_at_ms: int) -> None:
+        if status not in ("PENDING", "COMPLETE", "CENSORED"):
+            raise ValueError("Invalid human comparison status")
+        async with aiosqlite.connect(str(self.db_path)) as conn:
+            await conn.execute("""UPDATE human_interventions SET state_json=?, status=?, outcome_json=?,
+                updated_at_ms=? WHERE intervention_id=? AND status='PENDING'""",
+                (json.dumps(state), status, json.dumps(outcome) if outcome else None,
+                 updated_at_ms, intervention_id))
+            await conn.commit()
 
     async def set_kv(self, key: str, value: Any, updated_at_ms: int) -> None:
         await self.conn.execute(
