@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.core.models import TradeRecord
@@ -13,6 +13,18 @@ from backend.engine.orchestrator import PAPER_BOOKS, PAPER_LABELS, TradingOrches
 
 class PaperResetRequest(BaseModel):
     reset_learners: bool = True
+
+
+class PaperCloseRequest(BaseModel):
+    position_id: str
+
+
+class PaperCloseAllRequest(BaseModel):
+    scope: Literal["market", "book", "all"]
+    symbol: str | None = None
+    book: str | None = None
+    position_ids: list[str]
+    confirm_code: Literal["CLOSE_PAPER"]
 
 
 def summarize(trades: list[TradeRecord], start_equity: float) -> dict[str, Any]:
@@ -46,6 +58,42 @@ def summarize(trades: list[TradeRecord], start_equity: float) -> dict[str, Any]:
 
 
 def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
+    @api.get("/paper/human-experiences")
+    async def human_experiences(symbol: str | None = None, strategy: str | None = None,
+            style: Literal["normal", "hitrun"] | None = None, regime: str | None = None,
+            start_utc: int | None = Query(default=None, ge=0),
+            end_utc: int | None = Query(default=None, ge=0)) -> dict[str, Any]:
+        if start_utc is not None and end_utc is not None and start_utc > end_utc:
+            raise HTTPException(422, "Date range is reversed")
+        result = await orch.experiences.human_supervision_view(symbol=symbol, strategy=strategy,
+            style=style, regime=regime, start_utc=start_utc, end_utc=end_utc, include_records=True)
+        return {**result, "training": orch.training_status_view()}
+
+    @api.post("/paper/close")
+    async def close_paper(req: PaperCloseRequest) -> dict[str, Any]:
+        return await orch.close_paper_position(req.position_id)
+
+    @api.post("/paper/close-all")
+    async def close_all_paper(req: PaperCloseAllRequest) -> dict[str, Any]:
+        if req.scope == "market" and req.symbol not in orch.config.instruments.symbols:
+            raise HTTPException(422, "A supported market is required")
+        if req.scope == "book" and req.book not in PAPER_BOOKS:
+            raise HTTPException(422, "A paper book is required")
+        positions = orch.paper_snapshot()["positions"]
+        eligible = {p["position_id"] for p in positions
+                    if (req.scope != "market" or p["symbol"] == req.symbol)
+                    and (req.scope != "book" or p["book"] == req.book)}
+        results = []
+        for position_id in dict.fromkeys(req.position_ids):
+            if position_id not in eligible:
+                results.append({"position_id": position_id, "status": "SKIPPED", "reason": "OUTSIDE_SCOPE_OR_CLOSED"})
+                continue
+            try:
+                results.append(await orch.close_paper_position(position_id))
+            except Exception:
+                results.append({"position_id": position_id, "status": "FAILED", "reason": "SETTLEMENT_FAILED"})
+        return {"scope": req.scope, "results": results}
+
     @api.get("/paper/compare")
     async def compare() -> dict[str, Any]:
         start = orch.config.paper.start_equity

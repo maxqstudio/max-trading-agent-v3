@@ -169,7 +169,7 @@ class SimulatedMT5Bridge:
                     Bar(
                         symbol=sym,
                         timeframe="M1",
-                        timestamp=now_sec,
+                        timestamp=now_sec - 60,
                         open=self._bar_open[sym],
                         high=self._bar_high[sym],
                         low=self._bar_low[sym],
@@ -222,13 +222,14 @@ class SimulatedMT5Bridge:
                 daily_pnl=round(equity - self.day_start_equity, 2),
                 daily_dd_pct=round(dd_pct, 4),
                 is_demo=True,
+                margin_mode="HEDGING",
             ),
             ticks=ticks,
             closed_bars=closed_bars,
             positions=[p.model_copy(deep=True) for p in self._positions.values()],
             symbol_specs=send_specs,
             acks=acks,
-            hard_guard=MQLHardGuardTelemetry(synced=True, ea_version="2.0.0-SIM"),
+            hard_guard=MQLHardGuardTelemetry(synced=True, ea_version="3.0.0-SIM"),
             timestamp_ms=now_ms,
         )
 

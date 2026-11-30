@@ -59,16 +59,21 @@ def _allowed_origins(port: int) -> list[str]:
 
 
 def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
-    app = FastAPI(title="Max Trading Agent v2 API", version="2.0.0")
+    app = FastAPI(title="Max Trading Agent V3 Lite API", version="3.0.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_allowed_origins(orchestrator.env.api_port),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT"],
-        allow_headers=["Content-Type", "X-Control-Token"],
+        allow_headers=["Content-Type", "X-Control-Token", "X-Bridge-Token", "X-Bridge-Identity"],
     )
 
-    def require_bridge_token(x_bridge_token: str | None = Header(default=None)) -> None:
+    def require_bridge_token(
+        x_bridge_token: str | None = Header(default=None),
+        x_bridge_identity: str | None = Header(default=None),
+    ) -> None:
+        if x_bridge_identity != "MaxTradingBridgeLiteV3":
+            raise HTTPException(status_code=401, detail="Invalid or missing V3 bridge identity")
         if not verify_bridge_token(x_bridge_token, orchestrator.env.bridge_auth_token):
             raise HTTPException(status_code=401, detail="Invalid or missing X-Bridge-Token")
 
@@ -76,7 +81,7 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
         if not is_strong_token(orchestrator.env.control_api_token):
             raise HTTPException(
                 status_code=503,
-                detail="CONTROL_API_TOKEN is not set (or too weak) in .env — run setup_and_test.bat",
+                detail="V3_CONTROL_API_TOKEN is not set (or too weak) in the local V3 .env — run V3 setup",
             )
         if not verify_shared_token(x_control_token, orchestrator.env.control_api_token):
             raise HTTPException(status_code=401, detail="Invalid or missing X-Control-Token")
@@ -90,6 +95,9 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
+            "application_id": "MaxTradingBridgeLiteV3",
+            "api_port": orchestrator.env.api_port,
+            "database": Path(orchestrator.config.app.database_path).name,
             "version": orchestrator.gate.active_snapshot.version_id,
             "mode": orchestrator.config.app.trading_mode.value,
         }
@@ -278,7 +286,7 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
             if not orchestrator.env.allow_live_trading:
                 raise HTTPException(
                     status_code=403,
-                    detail="Real-money trading is disabled. Set ALLOW_LIVE_TRADING=true in .env and restart.",
+                    detail="Real-money trading is disabled. V3_ALLOW_LIVE_TRADING must be explicitly configured in the local V3 .env.",
                 )
             if req.confirm_code.strip().upper() != "LIVE":
                 raise HTTPException(status_code=400, detail="Must supply confirm_code='LIVE' to enter MT5_LIVE")

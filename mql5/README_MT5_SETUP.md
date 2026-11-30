@@ -1,34 +1,18 @@
-# MetaTrader 5 Zero-DLL Bridge Setup Guide
+# V3 Lite MT5 Bridge
 
-`MaxTradingBridge.mq5` menggunakan fungsi bawaan MQL5 `WebRequest()` ke `http://127.0.0.1:8765` sehingga **tidak membutuhkan DLL eksternal** dan dilengkapi **Hard Risk Guard independen** langsung di dalam MT5.
+V3 uses a separate bridge identity so V2 can remain installed beside it:
 
-## Langkah Instalasi (Akun Demo Terlebih Dahulu!)
+- EA and preset: `MaxTradingBridgeLiteV3`
+- API and WebRequest allowlist: `http://127.0.0.1:8766`
+- Magic number: `202603`
+- Credentials: `V3_BRIDGE_AUTH_TOKEN` and `V3_CONTROL_API_TOKEN`
+- Database: `data/max_agent_lite_v3.db`
+- Snapshots and kill switch: `data/snapshots_v3` and `data/kill_switch_v3.json`
 
-1. **Aktifkan WebRequest Allowlist di MT5**:
-   - Buka MetaTrader 5 → menu **Tools → Options → Expert Advisors**.
-   - Centang **Allow Algorithmic Trading**.
-   - Centang **Allow WebRequest for listed URL**, lalu tambahkan:
-     `http://127.0.0.1:8765`
-   - Klik **OK**.
+Run `start_all.bat` from this V3 repository. Setup creates independent V3 tokens, checks that port 8766 is free before installing the EA, and writes only the V3 EA and preset filenames. It does not replace `MaxTradingBridge.mq5`, its EX5, or its preset. Existing `data/max_agent.db` history is copied into the V3 database on first non-simulator startup; the source remains in place.
 
-2. **Install & Compile EA**:
-   - Salin file `mql5/MaxTradingBridge.mq5` ke folder `MQL5/Experts/` di Data Folder MT5 (`File → Open Data Folder`).
-   - Buka di **MetaEditor** dan tekan **F7 (Compile)** — pastikan `0 errors, 0 warnings`.
+In MetaTrader 5, add `http://127.0.0.1:8766` under **Tools → Options → Expert Advisors → Allow WebRequest for listed URL**, then attach **MaxTradingBridgeLiteV3** to one XAUUSD M1 chart. The EA resolves the other configured symbols from the same terminal and sends one shared sync stream.
 
-3. **Sinkronkan Security Token**:
-   - Salin `.env.example` menjadi `.env` lalu set `BRIDGE_AUTH_TOKEN` dengan token acak 32+ karakter.
-   - Jalankan Python Brain:
-     ```powershell
-     python -m backend.main
-     ```
+The application defaults to paper mode. MT5 order entry is fail-closed outside a verified hedging account. The EA checks ticket, V3 magic, V3 order comment, configured symbol, and—on netting/exchange accounts—the full position deal history before any close, partial close, modify, or flatten. Ambiguous ownership is rejected and never flattened.
 
-4. **Pasang EA di Chart (Cukup 1 Chart, Multi-Symbol Otomatis!)**:
-   - Drag `MaxTradingBridge` ke chart `XAUUSD` timeframe **M1**.
-   - Pada tab **Inputs**:
-     - `BridgeAuthToken`: samakan persis dengan `BRIDGE_AUTH_TOKEN` di `.env`.
-     - `SymbolSuffix`: isi jika broker memakai suffix (contoh `m` untuk `XAUUSDm`, atau `.pro` untuk `XAUUSD.pro`, kosongkan jika standar).
-     - Verifikasi batas pengaman hardware (`HardMaxDailyDDPct`, `HardMaxLot`, `HardMaxPositions`).
-   - Klik **OK** dan pastikan ikon **Algo Trading** di toolbar MT5 menyala hijau.
-
-5. **Verifikasi di Web Dashboard**:
-   - Buka `http://127.0.0.1:8765` → pastikan indikator top bar menunjukkan **`BRIDGE`** hijau dengan latency < 80ms dan tab **Risk, Shields & MT5** menampilkan `SymbolSpec` broker Anda.
+Use the V3 dashboard at `http://127.0.0.1:8766`. Its API token is independent from the V2 dashboard token. If the bridge reports an identity or token error, rerun V3 setup and confirm the attached EA is **MaxTradingBridgeLiteV3**.

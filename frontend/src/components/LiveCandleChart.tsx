@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Bar, LivePosition, PaperPosition, RadarSymbol } from '../types/trading';
 import { human } from '../labels';
+import { advanceFormingCandle } from './forming-candle';
 
 export interface ChartPosition {
   symbol: string;
@@ -14,9 +15,13 @@ export interface ChartPosition {
   is_be?: boolean;
 }
 
+export interface ChartMarker { time: number; price: number; label: string }
+
 interface Props {
   symbolData: RadarSymbol | undefined;
   position: ChartPosition | undefined;
+  active?: boolean;
+  markers?: ChartMarker[];
 }
 
 const VISIBLE_BARS = 60;
@@ -40,14 +45,7 @@ export function toChartPosition(
     };
   }
   if (paperPos) {
-    const bookTag =
-      paperPos.book === 'hitrun'
-        ? 'PAPER H&R'
-        : paperPos.book === 'raw_hitrun'
-          ? 'NO VETO H&R'
-          : paperPos.book === 'raw'
-            ? 'NO VETO'
-            : 'PAPER';
+    const bookTag = paperPos.label || ({normal: 'Quant Normal', hitrun: 'Quant Fixed Hit & Run', raw: 'Raw Normal', raw_hitrun: 'Raw Fixed Hit & Run', shared_ml: 'Shared ML'}[paperPos.book || 'normal']);
     return {
       symbol: paperPos.symbol,
       side: paperPos.side,
@@ -81,9 +79,12 @@ function fmtTimeHHMM(tsSec: number): string {
   return `${hh}:${mm}`;
 }
 
-export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
+export const LiveCandleChart: React.FC<Props> = ({ symbolData, position, active = true, markers = [] }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const formingCandle = useRef<Bar | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const layerCache = useRef<{key: string; image: HTMLCanvasElement; hi: number; lo: number} | null>(null);
+  const [inViewport, setInViewport] = useState(true);
   const [chartWidth, setChartWidth] = useState(680);
   const [showEma, setShowEma] = useState(true);
   const [showIchimoku, setShowIchimoku] = useState(true);
@@ -104,38 +105,40 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(entries => setInViewport(entries[0]?.isIntersecting ?? false));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
   // Build visible bars + live forming M1 candle connecting last closed bar to current Bid
-  const allBars = symbolData?.bars || [];
+  const allBars = (symbolData?.bars || []).slice(-180);
   const closedVisible = allBars.slice(-VISIBLE_BARS);
   const lastClosed = closedVisible[closedVisible.length - 1];
   const hasLiveCandle = Boolean(
     symbolData &&
       lastClosed &&
-      symbolData.bid > 0 &&
-      Math.abs(symbolData.bid - lastClosed.close) >= symbolData.point * 0.5
+      symbolData.bid > 0
   );
   const liveBar: Bar | null =
     hasLiveCandle && symbolData && lastClosed
-      ? {
-          symbol: symbolData.symbol,
-          timeframe: 'M1',
-          timestamp: lastClosed.timestamp + 60,
-          open: lastClosed.close,
-          high: Math.max(lastClosed.close, symbolData.bid),
-          low: Math.min(lastClosed.close, symbolData.bid),
-          close: symbolData.bid,
-          volume: 0,
-          spread_points: symbolData.spread_points,
-        }
+      ? advanceFormingCandle(formingCandle.current, lastClosed, symbolData.symbol, symbolData.bid, symbolData.spread_points)
       : null;
+  formingCandle.current = liveBar;
   const displayBars = liveBar ? [...closedVisible, liveBar] : closedVisible;
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !symbolData || displayBars.length < 2) return;
+    if (!canvas || !active || !inViewport) return;
+    if (!symbolData || displayBars.length < 2) {
+      canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
 
-    const fullBars = liveBar ? [...allBars, liveBar] : allBars;
-    const startIdx = fullBars.length - displayBars.length;
+    const fullBars = allBars;
+    const startIdx = fullBars.length - closedVisible.length;
 
     // Precompute Ichimoku (9, 26, 52) on full history
     const tenkan: (number | null)[] = [];
@@ -147,7 +150,7 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
       const totalSlots = displayBars.length + futureSlots;
       for (let slot = 0; slot < totalSlots; slot++) {
         const curAbs = startIdx + slot;
-        if (slot < displayBars.length) {
+        if (slot < closedVisible.length) {
           tenkan.push(midpoint(fullBars, curAbs, 9));
           kijun.push(midpoint(fullBars, curAbs, 26));
         }
@@ -167,8 +170,8 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
     const dpr = window.devicePixelRatio || 1;
     const w = chartWidth;
     const h = 340;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    if (canvas.width !== Math.round(w*dpr)) canvas.width = Math.round(w*dpr);
+    if (canvas.height !== Math.round(h*dpr)) canvas.height = Math.round(h*dpr);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -206,6 +209,12 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
     hi += padRange;
     lo -= padRange;
 
+    const staticKey = JSON.stringify([symbolData.symbol, allBars, w, dpr, showEma, showIchimoku, showZones, showOrders,
+      position && [position.symbol, position.side, position.open_price, position.sl, position.tp], markers]);
+    const cached = layerCache.current;
+    const reuse = cached?.key === staticKey && symbolData.bid > cached.lo && symbolData.bid < cached.hi;
+    if (reuse && cached) {hi = cached.hi; lo = cached.lo;}
+
     const padL = 10;
     const padR = 86;
     const padT = 36;
@@ -218,6 +227,41 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
     const stepX = cw / Math.max(totalSlots, 1);
     const xOf = (slot: number) => padL + slot * stepX + stepX / 2;
 
+    // 6. Crisp Pixel-Aligned Candlesticks (last bar = live forming candle if active)
+    const bodyW = Math.max(3, Math.floor(stepX * 0.64));
+    const drawCandle = (b: Bar, i: number, isLive = false) => {
+      const cx = Math.round(xOf(i)) + 0.5;
+      const bull = b.close >= b.open;
+      const col = bull ? '#10B981' : '#EF4444';
+
+      // Wick
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, yOf(b.high));
+      ctx.lineTo(cx, yOf(b.low));
+      ctx.stroke();
+
+      // Body
+      const top = Math.round(yOf(Math.max(b.open, b.close)));
+      const bot = Math.round(yOf(Math.min(b.open, b.close)));
+      const bh = Math.max(1.5, bot - top);
+      const bx = Math.round(cx - bodyW / 2);
+      if (isLive) {
+        ctx.fillStyle = bull ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)';
+        ctx.fillRect(bx, top, bodyW, bh);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(bx + 0.5, top + 0.5, Math.max(1, bodyW - 1), Math.max(1, bh - 1));
+      } else {
+        ctx.fillStyle = col;
+        ctx.fillRect(bx, top, bodyW, bh);
+      }
+    };
+
+    if (reuse && cached) {
+      ctx.drawImage(cached.image, 0, 0, w, h);
+    } else {
     // 1. Hairline Price Grid + Right Axis Labels
     ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
     for (let i = 0; i <= 5; i++) {
@@ -323,7 +367,7 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
 
     // 4. Clean Swing High / Swing Low S/R Lines (optional)
     if (showZones) {
-      const look = displayBars.slice(-24);
+      const look = closedVisible.slice(-24);
       const swingHi = Math.max(...look.map((b) => b.high));
       const swingLo = Math.min(...look.map((b) => b.low));
       const drawLevel = (px: number, label: string, color: string) => {
@@ -350,7 +394,7 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
       ctx.strokeStyle = '#F59E0B';
       ctx.lineWidth = 1.25;
       ctx.beginPath();
-      displayBars.forEach((b, i) => {
+      closedVisible.forEach((b, i) => {
         e9 = b.close * k + e9 * (1 - k);
         const x = xOf(i);
         if (i === 0) ctx.moveTo(x, yOf(e9));
@@ -364,7 +408,7 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
       ctx.lineWidth = 1.25;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      displayBars.forEach((b, i) => {
+      closedVisible.forEach((b, i) => {
         const vol = Math.max(b.volume, 1);
         cumPv += ((b.high + b.low + b.close) / 3) * vol;
         cumV += vol;
@@ -376,39 +420,23 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
       ctx.setLineDash([]);
     }
 
-    // 6. Crisp Pixel-Aligned Candlesticks (last bar = live forming candle if active)
-    const bodyW = Math.max(3, Math.floor(stepX * 0.64));
-    displayBars.forEach((b, i) => {
-      const isLive = Boolean(liveBar && i === displayBars.length - 1);
-      const cx = Math.round(xOf(i)) + 0.5;
-      const bull = b.close >= b.open;
-      const col = bull ? '#10B981' : '#EF4444';
+    closedVisible.forEach((bar, index) => drawCandle(bar, index));
 
-      // Wick
-      ctx.strokeStyle = col;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cx, yOf(b.high));
-      ctx.lineTo(cx, yOf(b.low));
-      ctx.stroke();
+    for (const marker of markers) {
+      const index = displayBars.findIndex(bar => marker.time >= bar.timestamp && marker.time < bar.timestamp + 60);
+      if (index < 0 || !Number.isFinite(marker.price)) continue;
+      const x = xOf(index), y = yOf(marker.price);
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x-5, y-9); ctx.lineTo(x+5, y-9); ctx.closePath(); ctx.fill();
+      ctx.fillText(marker.label, Math.max(padL, Math.min(x+7, w-padR-80)), y-10);
+    }
 
-      // Body
-      const top = Math.round(yOf(Math.max(b.open, b.close)));
-      const bot = Math.round(yOf(Math.min(b.open, b.close)));
-      const bh = Math.max(1.5, bot - top);
-      const bx = Math.round(cx - bodyW / 2);
-      if (isLive) {
-        ctx.fillStyle = bull ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)';
-        ctx.fillRect(bx, top, bodyW, bh);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(bx + 0.5, top + 0.5, Math.max(1, bodyW - 1), Math.max(1, bh - 1));
-      } else {
-        ctx.fillStyle = col;
-        ctx.fillRect(bx, top, bodyW, bh);
-      }
-    });
-
+      const image = document.createElement('canvas');
+      image.width = canvas.width; image.height = canvas.height;
+      image.getContext('2d')?.drawImage(canvas, 0, 0);
+      layerCache.current = {key: staticKey, image, hi, lo};
+    }
+    if (liveBar) drawCandle(liveBar, closedVisible.length, true);
     // 7. Live / Paper Position Open, TP, SL Rails (with crisp in-chart tags + right-axis badges)
     if (showOrders && position) {
       const drawRail = (px: number, leftTag: string, rightPrice: string, color: string, solid = false) => {
@@ -503,7 +531,7 @@ export const LiveCandleChart: React.FC<Props> = ({ symbolData, position }) => {
         ctx.fillText(hp.toFixed(digs), w - padR + 6, hoverY + 4);
       }
     }
-  }, [symbolData, position, chartWidth, showEma, showIchimoku, showZones, showOrders, hoverIdx, hoverY, displayBars.length]);
+  }, [symbolData, position, active, inViewport, markers, chartWidth, showEma, showIchimoku, showZones, showOrders, hoverIdx, hoverY, displayBars.length]);
 
   const activeBar = hoverIdx !== null && displayBars[hoverIdx] ? displayBars[hoverIdx] : displayBars[displayBars.length - 1];
   const digs = symbolData?.digits ?? 2;

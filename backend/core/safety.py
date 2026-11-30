@@ -21,6 +21,7 @@ from backend.core.models import TradingMode
 KNOWN_PLACEHOLDER_TOKENS: frozenset[str] = frozenset(
     {
         "mta2_dev_change_me_to_random_secret_32chars",
+        "mta3_dev_change_me_to_random_secret_32chars",
         "change_me",
         "changeme",
     }
@@ -51,10 +52,10 @@ def entry_block_reason(
     Rules (all must pass):
     - Kill switch engaged -> nothing opens.
     - SHADOW_ONLY is paper trading -> nothing opens on MT5.
-    - MT5_LIVE requires ALLOW_LIVE_TRADING=true in .env (an operator decision that
+    - MT5_LIVE requires V3_ALLOW_LIVE_TRADING=true in the V3 .env (an operator decision that
       cannot be made from the dashboard, Telegram, or the LLM).
-    - A real-money account (as reported by the EA) only accepts entries in MT5_LIVE
-      with ALLOW_LIVE_TRADING=true. SIMULATOR / MT5_DEMO on a real account is refused,
+    - A real-money account (as reported by the V3 EA) only accepts entries in MT5_LIVE
+      with V3_ALLOW_LIVE_TRADING=true. SIMULATOR / MT5_DEMO on a real account is refused,
       so a mis-attached EA can never trade real money by accident.
     """
     if killed:

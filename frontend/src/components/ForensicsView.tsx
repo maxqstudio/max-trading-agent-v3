@@ -1,3 +1,4 @@
+import { HumanSupervisionView } from './HumanSupervisionView';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { TradeRecord } from '../types/trading';
@@ -160,6 +161,7 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
           })}
         </div>
       </div>
+      <HumanSupervisionView defaultSymbol={sym === 'ALL' ? undefined : sym} />
     </div>
   );
 };

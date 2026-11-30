@@ -135,6 +135,7 @@ class AccountState(BaseModel):
     daily_dd_pct: float = 0.0
     currency: str = "USD"
     is_demo: bool = True
+    margin_mode: Literal["HEDGING", "NETTING", "EXCHANGE", "UNKNOWN"] = "UNKNOWN"
 
 
 class MQLHardGuardTelemetry(BaseModel):
@@ -143,12 +144,12 @@ class MQLHardGuardTelemetry(BaseModel):
     hard_max_positions: int = 4
     heartbeat_timeout_sec: int = 15
     order_ttl_ms: int = 1500
-    ea_version: str = "2.0.0"
+    ea_version: str = "3.0.0"
     synced: bool = False
 
 
 class OrderCommand(BaseModel):
-    client_order_id: str = Field(default_factory=lambda: f"mta_{uuid4().hex[:16]}")
+    client_order_id: str = Field(default_factory=lambda: f"mta3_{uuid4().hex[:16]}")
     action: OrderAction
     symbol: str
     broker_symbol: str = ""
@@ -157,7 +158,7 @@ class OrderCommand(BaseModel):
     sl: float = 0.0
     tp: float = 0.0
     ticket: int = 0
-    magic: int = 202602
+    magic: int = 202603
     comment: str = ""
     strategy_id: str = ""
     expected_price: float = 0.0
@@ -197,6 +198,8 @@ class BrokerClose(BaseModel):
 
 
 class BridgeSyncRequest(BaseModel):
+    history_gap_result: dict[str, Any] | None = None
+    history_resume_requested: bool = False
     account: AccountState
     ticks: list[TickSnapshot] = Field(default_factory=list)
     closed_bars: list[Bar] = Field(default_factory=list)
@@ -214,6 +217,8 @@ class BridgeSyncRequest(BaseModel):
 
 
 class BridgeSyncResponse(BaseModel):
+    history_gap_request: dict[str, Any] | None = None
+    history_resume: dict[str, int] = Field(default_factory=dict)
     pending_close_ids: list[int] = Field(default_factory=list)
     commands: list[OrderCommand] = Field(default_factory=list)
     server_time_ms: int = Field(default_factory=utc_now_ms)

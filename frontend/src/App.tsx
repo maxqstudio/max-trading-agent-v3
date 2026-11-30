@@ -20,8 +20,9 @@ import { BrainView } from './components/BrainView';
 import { EvolutionView } from './components/EvolutionView';
 import { ForensicsView } from './components/ForensicsView';
 import { KillSwitchModal } from './components/KillSwitchModal';
-import { LiveCandleChart, toChartPosition } from './components/LiveCandleChart';
+import { MarketWatch } from './components/MarketWatch';
 import { LiveStatusStrip } from './components/LiveStatusStrip';
+import { PaperCloseButton, PaperCloseAll } from './components/PaperCloseControls';
 import { PaperCompare } from './components/PaperCompare';
 import { ReportView } from './components/ReportView';
 import { ResearchView } from './components/ResearchView';
@@ -55,27 +56,14 @@ export default function App() {
   };
 
   const symbols = state?.radar?.map((r) => r.symbol) || ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
-  const activeRadar = state?.radar?.find((r) => r.symbol === selectedSym) || state?.radar?.[0];
-  const activeMt5Pos = state?.positions?.find((p) => p.symbol === activeRadar?.symbol);
   const paperPositions = state?.paper?.positions || [];
-  const activePaperPos =
-    state?.paper?.books?.normal?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    state?.paper?.books?.hitrun?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    state?.paper?.books?.raw?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    state?.paper?.books?.raw_hitrun?.positions?.find((p) => p.symbol === activeRadar?.symbol) ||
-    paperPositions.find((p) => p.symbol === activeRadar?.symbol);
-  const activePosForChart = toChartPosition(activeMt5Pos, activePaperPos);
   const eq = state?.account?.equity ?? 10000;
   const dayPnl = state?.account?.daily_pnl ?? 0;
   const ddPct = state?.account?.daily_dd_pct ?? 0;
   const staleBridge = state ? !state.bridge_connected : !wsConnected;
-  const normalPaperPositions = state?.paper?.books?.normal?.positions || paperPositions.filter((p) => !p.book || p.book === 'normal');
-  const hasMt5Positions = (state?.positions?.length || 0) > 0;
-  const floatingTotal = hasMt5Positions
-    ? (state?.positions || []).reduce((acc, p) => acc + p.profit, 0)
-    : normalPaperPositions.reduce((acc, p) => acc + p.profit, 0);
+  const floatingTotal = paperPositions.reduce((sum, p) => sum + p.profit, 0);
   const rawEaVer = state?.hard_guard?.ea_version;
-  const displayVersion = rawEaVer ? `v${rawEaVer.replace(/^v/i, '').replace(/\.0$/, '')}` : 'v2.2';
+  const displayVersion = rawEaVer ? `v${rawEaVer.replace(/^v/i, '').replace(/\.0$/, '')}` : 'v3.0';
 
   const filteredDecisions = (state?.decisions || []).filter(
     (d) => logFilter === 'ALL' || d.category === logFilter
@@ -116,7 +104,7 @@ export default function App() {
                   {displayVersion}
                 </span>
               </div>
-              <div className="text-xs text-[#8A9BB5] mt-0.5">MT5 trading robot</div>
+              <div className="text-xs text-[#8A9BB5] mt-0.5">V3 Lite · MT5 paper bridge</div>
             </div>
           </div>
 
@@ -299,28 +287,8 @@ export default function App() {
           {tab === 'cockpit' && (
             <>
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-                {/* Live M1 Chart Panel */}
-                <div className="xl:col-span-8 cockpit-card rounded-lg overflow-hidden flex flex-col">
-                  <div className="px-3 py-2 border-b border-[#1F2D45] flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex rounded-md overflow-hidden border border-[#1F2D45] mono text-xs font-bold">
-                      {symbols.map((s) => (
-                        <button
-                          key={s}
-                          onClick={() => setSelectedSym(s)}
-                          className={`px-2.5 py-1 cursor-pointer ${
-                            selectedSym === s ? 'bg-[#3B82F6] text-white' : 'bg-[#121B2B] text-[#8A9BB5] hover:text-white'
-                          }`}
-                        >
-                          {s}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-3 text-xs mono">
-                      <span className="text-[#8A9BB5]">Readiness: <b className="text-[#10B981]">{activeRadar?.readiness ?? 0}%</b></span>
-                      <span className="text-[#8A9BB5]">Pressure: <b className="text-[#06B6D4]">{activeRadar?.buy_pressure ?? 50}% BUY</b></span>
-                    </div>
-                  </div>
-                  <LiveCandleChart symbolData={activeRadar} position={activePosForChart} />
+                <div className="xl:col-span-8 min-w-0">
+                  <MarketWatch state={state} market={selectedSym} onMarket={setSelectedSym} />
                 </div>
 
                 {/* Multi-Pair AI Radar */}
@@ -373,8 +341,9 @@ export default function App() {
                       MT5 positions ({state?.positions?.length ?? 0}){paperPositions.length ? ` + Paper (${paperPositions.length})` : ''}
                     </span>
                     <span className={`mono font-bold ${floatingTotal >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                      Floating: {floatingTotal >= 0 ? '+' : ''}${floatingTotal.toFixed(2)}
+                      All paper floating: {floatingTotal >= 0 ? '+' : ''}${floatingTotal.toFixed(2)}
                     </span>
+                    <PaperCloseAll positions={paperPositions} market={selectedSym} notify={showToast} />
                   </div>
                   <div className="overflow-x-auto p-2">
                     <table className="w-full text-xs text-left border-collapse">
@@ -390,13 +359,13 @@ export default function App() {
                       </thead>
                       <tbody className="divide-y divide-[#1F2D45]">
                         {paperPositions.map((p) => (
-                          <tr key={`paper-${p.book ?? 'normal'}-${p.symbol}`}>
-                            <td className="py-2 px-2"><div className="mono font-bold">{p.symbol} <span className={`px-1 rounded text-[10px] ${p.book === 'hitrun' ? 'bg-[#EC4899]/15 text-[#EC4899]' : p.book === 'raw_hitrun' ? 'bg-[#38BDF8]/15 text-[#38BDF8]' : p.book === 'raw' ? 'bg-[#14B8A6]/15 text-[#14B8A6]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>{p.book === 'hitrun' ? 'HIT&RUN' : p.book === 'raw_hitrun' ? 'RAW H&R' : p.book === 'raw' ? 'RAW' : 'NORMAL'}</span></div><div className="text-[#8A9BB5]">{human(p.strategy_id)}</div></td>
+                          <tr key={p.position_id}>
+                            <td className="py-2 px-2"><div className="mono font-bold">{p.symbol} <span className={`px-1 rounded text-[10px] ${p.book === 'hitrun' ? 'bg-[#EC4899]/15 text-[#EC4899]' : p.book === 'raw_hitrun' ? 'bg-[#38BDF8]/15 text-[#38BDF8]' : p.book === 'raw' ? 'bg-[#14B8A6]/15 text-[#14B8A6]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>{p.book === 'shared_ml' ? 'SHARED ML' : p.book === 'hitrun' ? 'HIT&RUN' : p.book === 'raw_hitrun' ? 'RAW H&R' : p.book === 'raw' ? 'RAW' : 'NORMAL'}</span></div><div className="text-[#8A9BB5]">{human(p.strategy_id)}</div></td>
                             <td className="py-2 px-2 mono"><span className={`px-1.5 py-0.5 rounded font-bold ${p.side === 'BUY' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#EF4444]/15 text-[#EF4444]'}`}>{p.side}</span> {p.volume}</td>
                             <td className="py-2 px-2 mono">{p.entry_price} → <b>{p.current_price}</b></td>
                             <td className={`py-2 px-2 mono font-bold ${p.profit >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}</td>
                             <td className="py-2 px-2 mono text-[#8A9BB5]">SL {p.sl} / TP {p.tp}</td>
-                            <td className="py-2 px-2 text-right text-[#8A9BB5]">virtual</td>
+                            <td className="py-2 px-2 text-right"><PaperCloseButton position={p} notify={showToast} /></td>
                           </tr>
                         ))}
                         {(state?.positions || []).length === 0 && paperPositions.length === 0 ? (

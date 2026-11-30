@@ -1,3 +1,4 @@
+import { HumanSupervisionView } from './HumanSupervisionView';
 import React, { useEffect, useState } from 'react';
 import { BarChart3, Copy, FileCode2, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
@@ -545,6 +546,7 @@ export const ReportView: React.FC<Props> = ({ onToast }) => {
           )}
         </>
       )}
+      <HumanSupervisionView />
     </div>
   );
 };

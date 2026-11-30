@@ -1,0 +1,669 @@
+{
+  "observed_at_utc": "2026-11-30T09:14:31.382963+00:00",
+  "probe": "READ_ONLY_NO_ORDER_API",
+  "package_version": "5.0.6231",
+  "markets": {
+    "XAUUSD": {
+      "broker_symbol": "XAUUSD.m",
+      "spec": {
+        "digits": 2,
+        "point": 0.01,
+        "trade_tick_size": 0.01,
+        "trade_tick_value": 1.0,
+        "volume_min": 0.01,
+        "volume_step": 0.01,
+        "volume_max": 50.0,
+        "trade_stops_level": 1,
+        "trade_freeze_level": 0,
+        "spread": 25,
+        "spread_float": true
+      },
+      "probes": [
+        {
+          "requested_from_utc": "2026-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-11-30T09:14:31.387544+00:00",
+          "bars": 6612,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 6612,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1795425300,
+          "last_epoch": 1796030040,
+          "min_spread": 18,
+          "max_spread": 129
+        },
+        {
+          "requested_from_utc": "2026-10-24T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-10-31T09:14:31.387544+00:00",
+          "bars": 6899,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 6899,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1792976460,
+          "last_epoch": 1793404740,
+          "min_spread": 18,
+          "max_spread": 158
+        },
+        {
+          "requested_from_utc": "2026-08-25T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-09-01T09:14:31.387544+00:00",
+          "bars": 6899,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 6899,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1787649300,
+          "last_epoch": 1788254040,
+          "min_spread": 12,
+          "max_spread": 158
+        },
+        {
+          "requested_from_utc": "2026-05-27T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-06-03T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787147760,
+          "last_epoch": 1787147760,
+          "min_spread": 18,
+          "max_spread": 18
+        },
+        {
+          "requested_from_utc": "2025-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-11-30T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787147760,
+          "last_epoch": 1787147760,
+          "min_spread": 18,
+          "max_spread": 18
+        },
+        {
+          "requested_from_utc": "2025-05-31T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-06-07T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787147760,
+          "last_epoch": 1787147760,
+          "min_spread": 18,
+          "max_spread": 18
+        }
+      ],
+      "tick_epoch": 1796037270,
+      "timestamp_comparison": {
+        "sampled_rates": 1102,
+        "comparisons": [
+          {
+            "db_minus_python_seconds": -10800,
+            "compared": 1012,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -7200,
+            "compared": 1032,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -3600,
+            "compared": 1052,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 0,
+            "compared": 1102,
+            "ohlc_matches": 1102,
+            "match_fraction": 1.0
+          },
+          {
+            "db_minus_python_seconds": 3600,
+            "compared": 1043,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 7200,
+            "compared": 1013,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 10800,
+            "compared": 983,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          }
+        ],
+        "scope": "CURRENT_WEEK_ONLY_NOT_HISTORICAL_DST_PROOF"
+      }
+    },
+    "EURUSD": {
+      "broker_symbol": "EURUSD.m",
+      "spec": {
+        "digits": 5,
+        "point": 1e-05,
+        "trade_tick_size": 1e-05,
+        "trade_tick_value": 1.0,
+        "volume_min": 0.01,
+        "volume_step": 0.01,
+        "volume_max": 50.0,
+        "trade_stops_level": 1,
+        "trade_freeze_level": 0,
+        "spread": 1,
+        "spread_float": true
+      },
+      "probes": [
+        {
+          "requested_from_utc": "2026-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-11-30T09:14:31.387544+00:00",
+          "bars": 7183,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7183,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1795425300,
+          "last_epoch": 1796030040,
+          "min_spread": 1,
+          "max_spread": 105
+        },
+        {
+          "requested_from_utc": "2026-10-24T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-10-31T09:14:31.387544+00:00",
+          "bars": 7188,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7188,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1792972860,
+          "last_epoch": 1793404680,
+          "min_spread": 1,
+          "max_spread": 79
+        },
+        {
+          "requested_from_utc": "2026-08-25T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-09-01T09:14:31.387544+00:00",
+          "bars": 7189,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7189,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1787649300,
+          "last_epoch": 1788254040,
+          "min_spread": 1,
+          "max_spread": 84
+        },
+        {
+          "requested_from_utc": "2026-05-27T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-06-03T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787603940,
+          "last_epoch": 1787603940,
+          "min_spread": 1,
+          "max_spread": 1
+        },
+        {
+          "requested_from_utc": "2025-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-11-30T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787603940,
+          "last_epoch": 1787603940,
+          "min_spread": 1,
+          "max_spread": 1
+        },
+        {
+          "requested_from_utc": "2025-05-31T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-06-07T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787603940,
+          "last_epoch": 1787603940,
+          "min_spread": 1,
+          "max_spread": 1
+        }
+      ],
+      "tick_epoch": 1796037270,
+      "timestamp_comparison": {
+        "sampled_rates": 1027,
+        "comparisons": [
+          {
+            "db_minus_python_seconds": -10800,
+            "compared": 997,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -7200,
+            "compared": 1007,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -3600,
+            "compared": 1015,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 0,
+            "compared": 1027,
+            "ohlc_matches": 1027,
+            "match_fraction": 1.0
+          },
+          {
+            "db_minus_python_seconds": 3600,
+            "compared": 1008,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 7200,
+            "compared": 992,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 10800,
+            "compared": 973,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          }
+        ],
+        "scope": "CURRENT_WEEK_ONLY_NOT_HISTORICAL_DST_PROOF"
+      }
+    },
+    "GBPUSD": {
+      "broker_symbol": "GBPUSD.m",
+      "spec": {
+        "digits": 5,
+        "point": 1e-05,
+        "trade_tick_size": 1e-05,
+        "trade_tick_value": 1.0,
+        "volume_min": 0.01,
+        "volume_step": 0.01,
+        "volume_max": 50.0,
+        "trade_stops_level": 1,
+        "trade_freeze_level": 0,
+        "spread": 7,
+        "spread_float": true
+      },
+      "probes": [
+        {
+          "requested_from_utc": "2026-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-11-30T09:14:31.387544+00:00",
+          "bars": 7194,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7194,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1795425300,
+          "last_epoch": 1796030040,
+          "min_spread": 6,
+          "max_spread": 150
+        },
+        {
+          "requested_from_utc": "2026-10-24T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-10-31T09:14:31.387544+00:00",
+          "bars": 7195,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7195,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1792972860,
+          "last_epoch": 1793404740,
+          "min_spread": 6,
+          "max_spread": 150
+        },
+        {
+          "requested_from_utc": "2026-08-25T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-09-01T09:14:31.387544+00:00",
+          "bars": 7194,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7194,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1787649300,
+          "last_epoch": 1788254040,
+          "min_spread": 6,
+          "max_spread": 150
+        },
+        {
+          "requested_from_utc": "2026-05-27T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-06-03T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787610420,
+          "last_epoch": 1787610420,
+          "min_spread": 6,
+          "max_spread": 6
+        },
+        {
+          "requested_from_utc": "2025-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-11-30T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787610420,
+          "last_epoch": 1787610420,
+          "min_spread": 6,
+          "max_spread": 6
+        },
+        {
+          "requested_from_utc": "2025-05-31T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-06-07T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787610420,
+          "last_epoch": 1787610420,
+          "min_spread": 6,
+          "max_spread": 6
+        }
+      ],
+      "tick_epoch": 1796037270,
+      "timestamp_comparison": {
+        "sampled_rates": 1028,
+        "comparisons": [
+          {
+            "db_minus_python_seconds": -10800,
+            "compared": 1001,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -7200,
+            "compared": 1009,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -3600,
+            "compared": 1018,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 0,
+            "compared": 1028,
+            "ohlc_matches": 1028,
+            "match_fraction": 1.0
+          },
+          {
+            "db_minus_python_seconds": 3600,
+            "compared": 1010,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 7200,
+            "compared": 994,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 10800,
+            "compared": 977,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          }
+        ],
+        "scope": "CURRENT_WEEK_ONLY_NOT_HISTORICAL_DST_PROOF"
+      }
+    },
+    "USDJPY": {
+      "broker_symbol": "USDJPY.m",
+      "spec": {
+        "digits": 3,
+        "point": 0.001,
+        "trade_tick_size": 0.001,
+        "trade_tick_value": 0.626162313794982,
+        "volume_min": 0.01,
+        "volume_step": 0.01,
+        "volume_max": 50.0,
+        "trade_stops_level": 1,
+        "trade_freeze_level": 0,
+        "spread": 9,
+        "spread_float": true
+      },
+      "probes": [
+        {
+          "requested_from_utc": "2026-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-11-30T09:14:31.387544+00:00",
+          "bars": 7194,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7194,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1795425300,
+          "last_epoch": 1796030040,
+          "min_spread": 8,
+          "max_spread": 135
+        },
+        {
+          "requested_from_utc": "2026-10-24T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-10-31T09:14:31.387544+00:00",
+          "bars": 7194,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7194,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1792972860,
+          "last_epoch": 1793404740,
+          "min_spread": 8,
+          "max_spread": 146
+        },
+        {
+          "requested_from_utc": "2026-08-25T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-09-01T09:14:31.387544+00:00",
+          "bars": 7194,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 7194,
+          "out_of_range_bars": 0,
+          "range_status": "VALID_RANGE",
+          "first_epoch": 1787649300,
+          "last_epoch": 1788254040,
+          "min_spread": 7,
+          "max_spread": 177
+        },
+        {
+          "requested_from_utc": "2026-05-27T09:14:31.387544+00:00",
+          "requested_to_utc": "2026-06-03T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787610360,
+          "last_epoch": 1787610360,
+          "min_spread": 8,
+          "max_spread": 8
+        },
+        {
+          "requested_from_utc": "2025-11-23T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-11-30T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787610360,
+          "last_epoch": 1787610360,
+          "min_spread": 8,
+          "max_spread": 8
+        },
+        {
+          "requested_from_utc": "2025-05-31T09:14:31.387544+00:00",
+          "requested_to_utc": "2025-06-07T09:14:31.387544+00:00",
+          "bars": 1,
+          "error": [
+            1,
+            "Success"
+          ],
+          "in_range_bars": 0,
+          "out_of_range_bars": 1,
+          "range_status": "OUT_OF_RANGE_RETURN_REJECTED",
+          "first_epoch": 1787610360,
+          "last_epoch": 1787610360,
+          "min_spread": 8,
+          "max_spread": 8
+        }
+      ],
+      "tick_epoch": 1796037262,
+      "timestamp_comparison": {
+        "sampled_rates": 1028,
+        "comparisons": [
+          {
+            "db_minus_python_seconds": -10800,
+            "compared": 1001,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -7200,
+            "compared": 1009,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": -3600,
+            "compared": 1018,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 0,
+            "compared": 1028,
+            "ohlc_matches": 1028,
+            "match_fraction": 1.0
+          },
+          {
+            "db_minus_python_seconds": 3600,
+            "compared": 1010,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 7200,
+            "compared": 994,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          },
+          {
+            "db_minus_python_seconds": 10800,
+            "compared": 977,
+            "ohlc_matches": 0,
+            "match_fraction": 0.0
+          }
+        ],
+        "scope": "CURRENT_WEEK_ONLY_NOT_HISTORICAL_DST_PROOF"
+      }
+    }
+  },
+  "terminal": {
+    "connected": true,
+    "build": 6333,
+    "maxbars": 100000
+  },
+  "account": {
+    "trade_mode": 0,
+    "margin_mode": 2
+  },
+  "status": "READ_ONLY_PROBES_COMPLETED"
+}

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LiveStateSnapshot } from '../types/trading';
 
-const TOKEN_KEY = 'mta2_control_token';
+const TOKEN_KEY = 'mta3_control_token';
 
-// start_all.bat opens the dashboard as http://127.0.0.1:8765/#token=... so nobody has to paste it.
+// start_all.bat opens the dashboard as http://127.0.0.1:8766/#token=... so nobody has to paste it.
 // The fragment never reaches the server; it is saved here and removed from the address bar.
 (function takeTokenFromUrl() {
   try {
@@ -20,7 +20,7 @@ const TOKEN_KEY = 'mta2_control_token';
 let promptOpen = false;
 let lastPromptMs = 0;
 
-// CONTROL_API_TOKEN from your .env. Kept only in this browser's localStorage.
+// V3_CONTROL_API_TOKEN from the local V3 .env. Kept only in this browser's localStorage.
 export function getControlToken(): string {
   try {
     return localStorage.getItem(TOKEN_KEY) || '';
@@ -35,7 +35,7 @@ function askForControlToken(): string {
   promptOpen = true;
   const t = (
     window.prompt(
-      'The dashboard needs CONTROL_API_TOKEN from the .env file.\n' +
+      'The dashboard needs V3_CONTROL_API_TOKEN from the local V3 .env file.\n' +
         'start_all.bat copied it to the clipboard: press Ctrl+V, then OK.',
     ) || ''
   ).trim();
@@ -108,6 +108,9 @@ export const api = {
   toggleShield: () => req<any>('/api/control/shield-toggle', { method: 'POST' }),
   killSwitch: (mode: 'SOFT_PAUSE' | 'FLATTEN_KILL', confirm_code = '') =>
     req<any>('/api/control/kill', { method: 'POST', body: JSON.stringify({ mode, confirm_code }) }),
+  getHumanSupervision: (query: string) => req<import('../types/human').HumanSupervision>(`/api/paper/human-experiences?${query}`),
+  closePaper: (position_id: string) => req<{status: string; reason?: string}>('/api/paper/close', {method: 'POST', body: JSON.stringify({position_id})}),
+  closeAllPaper: (payload: {scope: 'market' | 'book' | 'all'; symbol?: string; book?: string; position_ids: string[]; confirm_code: 'CLOSE_PAPER'}) => req<{results: {position_id: string; status: string; reason?: string}[]}>('/api/paper/close-all', {method: 'POST', body: JSON.stringify(payload)}),
   closePosition: (ticket: number) => req<any>(`/api/control/close/${ticket}`, { method: 'POST' }),
   getSetup: () => req<any>('/api/setup'),
   getPaperCompare: () => req<any>('/api/paper/compare'),
@@ -127,6 +130,7 @@ export function useLiveTelemetry() {
 
   useEffect(() => {
     let alive = true;
+    let streamConnected = false;
     let ws: WebSocket | null = null;
     let retryMs = 800;
     let retryTimer: number | undefined;
@@ -150,6 +154,7 @@ export function useLiveTelemetry() {
       ws.onopen = () => {
         if (!alive) return;
         setWsConnected(true);
+        streamConnected = true;
         retryMs = 800;
       };
       ws.onmessage = (ev) => {
@@ -168,6 +173,7 @@ export function useLiveTelemetry() {
       ws.onclose = () => {
         if (!alive) return;
         setWsConnected(false);
+        streamConnected = false;
         retryTimer = window.setTimeout(connect, retryMs);
         retryMs = Math.min(5000, retryMs * 1.5);
       };
@@ -178,7 +184,7 @@ export function useLiveTelemetry() {
 
     connect();
     const pollFallback = window.setInterval(async () => {
-      if (!wsConnected) {
+      if (!streamConnected) {
         try {
           const snap = await api.getState();
           if (alive) setState(snap);

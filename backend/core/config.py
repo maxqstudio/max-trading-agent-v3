@@ -10,19 +10,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from backend.core.models import TradingMode
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 
 class AppConfig(BaseModel):
-    name: str = "Max Trading Agent v2"
-    version: str = "v1.0"
+    name: str = "Max Trading Agent V3 Lite"
+    version: str = "v3.0"
     # Paper trading by default: validated setups are logged and tracked in the
     # Shadow Arena, but nothing is sent to MT5 until the operator switches mode.
     trading_mode: TradingMode = TradingMode.SHADOW_ONLY
     auto_promote_challenger: bool = False
-    database_path: str = "data/max_agent.db"
-    kill_switch_path: str = "data/kill_switch.json"
-    snapshots_dir: str = "data/snapshots"
+    database_path: str = "data/max_agent_lite_v3.db"
+    kill_switch_path: str = "data/kill_switch_v3.json"
+    snapshots_dir: str = "data/snapshots_v3"
     host: str = "127.0.0.1"
-    port: int = 8765
+    port: int = 8766
 
 
 class InstrumentsConfig(BaseModel):
@@ -31,7 +33,7 @@ class InstrumentsConfig(BaseModel):
     primary_timeframe: str = "M1"
     confirm_timeframe: str = "M5"
     order_ttl_ms: int = 1500
-    magic_number: int = 202602
+    magic_number: int = 202603
 
 
 class RiskConfig(BaseModel):
@@ -208,24 +210,26 @@ class TradingConfig(BaseModel):
 
 
 class EnvSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True
+    )
 
     # Shared secret between this server and the MT5 EA. Empty / placeholder = bridge refuses all syncs.
-    bridge_auth_token: str = ""
+    bridge_auth_token: str = Field(default="", validation_alias="V3_BRIDGE_AUTH_TOKEN")
     # Secret required by the dashboard & any API call that changes state (mode, risk, kill...).
-    control_api_token: str = ""
+    control_api_token: str = Field(default="", validation_alias="V3_CONTROL_API_TOKEN")
     # Real-money switch. Only settable in .env, never from the dashboard, Telegram or the LLM.
-    allow_live_trading: bool = False
+    allow_live_trading: bool = Field(default=False, validation_alias="V3_ALLOW_LIVE_TRADING")
     # LLM providers are resolved by backend/llm/settings.py straight from .env + environment
     # (LLM_PROVIDER_CHAIN, ANTHROPIC_API_KEY, GEMINI_MODEL, ...). Kept here for legacy .env files only.
     llm_provider: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    api_host: str = "127.0.0.1"
-    api_port: int = 8765
+    api_host: str = Field(default="127.0.0.1", validation_alias="V3_API_HOST")
+    api_port: int = Field(default=8766, validation_alias="V3_API_PORT")
 
 
-LOCAL_CONFIG_PATH = Path("config/local.yaml")  # written by the dashboard Setup page, git-ignored
+LOCAL_CONFIG_PATH = PROJECT_ROOT / "config" / "local.yaml"  # written by the dashboard Setup page, git-ignored
 
 
 def _deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
@@ -239,21 +243,41 @@ def load_trading_config(
     config_path: str | Path = "config/default.yaml", local_path: str | Path | None = LOCAL_CONFIG_PATH
 ) -> TradingConfig:
     path = Path(config_path)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
     raw: dict[str, Any] = {}
     if path.exists():
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if local_path and Path(local_path).exists():
-        local = yaml.safe_load(Path(local_path).read_text(encoding="utf-8")) or {}
+    local_file = Path(local_path) if local_path else None
+    if local_file is not None and not local_file.is_absolute():
+        local_file = PROJECT_ROOT / local_file
+    if local_file and local_file.exists():
+        local = yaml.safe_load(local_file.read_text(encoding="utf-8")) or {}
         # The trading mode is never taken from the local file: every start begins in the safe default.
         if isinstance(local.get("app"), dict):
             local["app"].pop("trading_mode", None)
+            for key in ("name", "version", "database_path", "snapshots_dir", "kill_switch_path", "port"):
+                local["app"].pop(key, None)
+        if isinstance(local.get("instruments"), dict):
+            local["instruments"].pop("magic_number", None)
         raw = _deep_merge(raw, local)
-    return TradingConfig.model_validate(raw)
+    config = TradingConfig.model_validate(raw)
+    # These identifiers partition V3 from every earlier bridge instance and survive stale local YAML.
+    config.app.name = "Max Trading Agent V3 Lite"
+    config.app.version = "v3.0"
+    config.app.database_path = "data/max_agent_lite_v3.db"
+    config.app.snapshots_dir = "data/snapshots_v3"
+    config.app.kill_switch_path = "data/kill_switch_v3.json"
+    config.app.port = 8766
+    config.instruments.magic_number = 202603
+    return config
 
 
 def save_local_config(section: str, values: dict[str, Any], local_path: str | Path = LOCAL_CONFIG_PATH) -> None:
     """Persist one config section (e.g. supervisor) to config/local.yaml, atomically."""
     p = Path(local_path)
+    if not p.is_absolute():
+        p = PROJECT_ROOT / p
     data = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
     data[section] = values
     p.parent.mkdir(parents=True, exist_ok=True)

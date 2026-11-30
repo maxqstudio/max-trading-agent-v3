@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +90,27 @@ CREATE TABLE IF NOT EXISTS kv_state (
     updated_at_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS human_interventions (
+    intervention_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    manual_json TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    outcome_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS human_pending_symbol ON human_interventions(status, symbol);
+
+CREATE TABLE IF NOT EXISTS human_training_consumption (
+    intervention_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    trained_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (intervention_id, dataset_id, phase)
+);
+
 CREATE TABLE IF NOT EXISTS snapshots (
     version_id TEXT PRIMARY KEY,
     created_at_ms INTEGER NOT NULL,
@@ -144,10 +168,45 @@ CREATE INDEX IF NOT EXISTS idx_exp_ts ON experiences(open_time DESC);
 """
 
 
+def copy_legacy_v3_database(source_path: str | Path, target_path: str | Path) -> bool:
+    """Copy a V3 legacy DB into its isolated filename without changing or deleting the source."""
+    source = Path(source_path).resolve()
+    target = Path(target_path).resolve()
+    if source == target:
+        raise ValueError("Legacy source and V3 target must be separate files")
+    if target.exists() or not source.is_file():
+        return False
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".copy", dir=target.parent)
+    os.close(handle)
+    temporary = Path(tmp_name)
+    source_db = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True, timeout=5.0)
+    target_db = sqlite3.connect(str(temporary), timeout=5.0)
+    try:
+        source_db.backup(target_db)
+        check = target_db.execute("PRAGMA quick_check").fetchone()
+        if not check or check[0] != "ok":
+            raise RuntimeError("Legacy database copy failed SQLite integrity check")
+        target_db.commit()
+    finally:
+        target_db.close()
+        source_db.close()
+
+    try:
+        # A same-volume hard link creates the target atomically and refuses to replace an existing DB.
+        os.link(temporary, target)
+        return True
+    except FileExistsError:
+        return False
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class Database:
     """Async SQLite WAL repository for high-frequency M1-M5 telemetry & evolution audit."""
 
-    def __init__(self, db_path: str | Path = "data/max_agent.db") -> None:
+    def __init__(self, db_path: str | Path = "data/max_agent_lite_v3.db") -> None:
         self.db_path = Path(db_path)
         self._conn: aiosqlite.Connection | None = None
 
@@ -155,6 +214,14 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(str(self.db_path))
         self._conn.row_factory = aiosqlite.Row
+        app_id = int((await (await self._conn.execute("PRAGMA application_id")).fetchone())[0])
+        expected_app_id = 0x4D544133  # ASCII "MTA3", distinguishes this database from V2.
+        if app_id not in (0, expected_app_id):
+            await self._conn.close()
+            self._conn = None
+            raise RuntimeError("Database belongs to a different application identity; refusing to open it")
+        if app_id == 0:
+            await self._conn.execute(f"PRAGMA application_id={expected_app_id}")
         await self._conn.executescript(SCHEMA_SQL)
         columns = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(experiences)")).fetchall()}
         for name, default in (("opportunity_id", ""), ("feature_schema", "legacy_unknown"),
@@ -236,7 +303,9 @@ class Database:
         rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
-    async def save_trade(self, trade: TradeRecord, *, experience: tuple[Any, ...] | None = None) -> None:
+    async def save_trade(self, trade: TradeRecord, *, experience: tuple[Any, ...] | None = None,
+                         kv_updates: dict[str, Any] | None = None,
+                         human_intervention: dict[str, Any] | None = None) -> None:
         if experience is None:
             await self._write_trade(self.conn, trade)
             await self.conn.commit()
@@ -245,6 +314,16 @@ class Database:
             await self._write_trade(conn, trade)
             await conn.execute(self._INSERT_EXPERIENCE, experience)
             await conn.execute("INSERT OR IGNORE INTO experience_lineage VALUES (?, ?)", (experience[0], experience[-1]))
+            if human_intervention is not None:
+                h = human_intervention
+                await conn.execute("""INSERT INTO human_interventions
+                    (intervention_id, symbol, snapshot_json, manual_json, state_json, updated_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (h["intervention_id"], trade.symbol, json.dumps(h["snapshot"]),
+                     json.dumps(h["manual"]), json.dumps(h["state"]), trade.close_time * 1000))
+            for key, value in (kv_updates or {}).items():
+                await conn.execute("INSERT OR REPLACE INTO kv_state (key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+                                   (key, json.dumps(value), trade.close_time * 1000))
             await conn.commit()
 
     async def _write_trade(self, conn: aiosqlite.Connection, trade: TradeRecord) -> None:
@@ -378,6 +457,47 @@ class Database:
             d["metadata"] = json.loads(d.pop("metadata_json") or "{}")
             out.append(DecisionEvent.model_validate(d))
         return out
+
+    async def list_human_interventions(self, *, pending_symbol: str | None = None) -> list[dict]:
+        where = "WHERE status = 'PENDING' AND symbol = ?" if pending_symbol else ""
+        cursor = await self.conn.execute(
+            f"SELECT * FROM human_interventions {where} ORDER BY updated_at_ms, intervention_id",
+            (pending_symbol,) if pending_symbol else (),
+        )
+        rows = []
+        for raw in await cursor.fetchall():
+            row = dict(raw)
+            for key in ("snapshot", "manual", "state", "outcome"):
+                value = row.pop(key + "_json")
+                row[key] = json.loads(value) if value else None
+            rows.append(row)
+        return rows
+
+    async def record_human_training_consumption(self, dataset: dict, *, model_version: str, phase: str,
+                                               trained_at_ms: int) -> None:
+        ids = {row["human_intervention_id"] for row in dataset["rows"] if row.get("human_intervention_id")}
+        if not ids:
+            return
+        async with aiosqlite.connect(str(self.db_path)) as conn:
+            await conn.executemany("INSERT OR IGNORE INTO human_training_consumption VALUES (?, ?, ?, ?, ?)",
+                [(identity, dataset["dataset_id"], model_version, phase, trained_at_ms) for identity in sorted(ids)])
+            await conn.commit()
+
+    async def list_human_training_consumption(self) -> list[dict]:
+        cursor = await self.conn.execute("SELECT * FROM human_training_consumption ORDER BY trained_at_ms")
+        return [dict(row) for row in await cursor.fetchall()]
+
+    async def advance_human_intervention(self, intervention_id: str, *, state: dict,
+                                         status: str = "PENDING", outcome: dict | None = None,
+                                         updated_at_ms: int) -> None:
+        if status not in ("PENDING", "COMPLETE", "CENSORED"):
+            raise ValueError("Invalid human comparison status")
+        async with aiosqlite.connect(str(self.db_path)) as conn:
+            await conn.execute("""UPDATE human_interventions SET state_json=?, status=?, outcome_json=?,
+                updated_at_ms=? WHERE intervention_id=? AND status='PENDING'""",
+                (json.dumps(state), status, json.dumps(outcome) if outcome else None,
+                 updated_at_ms, intervention_id))
+            await conn.commit()
 
     async def set_kv(self, key: str, value: Any, updated_at_ms: int) -> None:
         await self.conn.execute(

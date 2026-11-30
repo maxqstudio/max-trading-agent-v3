@@ -39,7 +39,7 @@ export const LiveStatusStrip: React.FC<{ state: LiveStateSnapshot | null; onDemo
   const gateTone = block === 'KILL_SWITCH_ACTIVE' ? 'bad' : block ? 'warn' : 'ok';
   return (
     <div className="bg-[#0E1522] border-b border-[#1F2D45] px-3.5 py-2 flex flex-wrap items-center gap-2 text-xs">
-      <Chip icon={Cable} label="MT5" tone={bridgeTone} title="MaxTradingBridge EA connection">
+      <Chip icon={Cable} label="MT5" tone={bridgeTone} title="MaxTradingBridgeLiteV3 EA connection">
         {state?.bridge_connected
           ? `connected · ${nSym} markets · ${state?.bridge_latency_ms?.toFixed(0) ?? 0}ms`
           : `disconnected ${state?.bridge_stale_sec && state.bridge_stale_sec < 900 ? `(${state.bridge_stale_sec}s)` : ''}`}

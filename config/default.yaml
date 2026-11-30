@@ -1,15 +1,15 @@
 app:
-  name: "Max Trading Agent v2"
-  version: "v2.2"
+  name: "Max Trading Agent V3 Lite"
+  version: "v3.0"
   # SHADOW_ONLY = paper trading (default, nothing is sent to MT5)
-  # MT5_DEMO = orders on a DEMO account only | MT5_LIVE = real money, also needs ALLOW_LIVE_TRADING=true in .env
+  # MT5_DEMO = demo account only | MT5_LIVE remains blocked by the V3 research acceptance gate
   trading_mode: "SHADOW_ONLY" # SIMULATOR | SHADOW_ONLY | MT5_DEMO | MT5_LIVE
-  kill_switch_path: "data/kill_switch.json"
+  kill_switch_path: "data/kill_switch_v3.json"
   auto_promote_challenger: false
-  database_path: "data/max_agent.db"
-  snapshots_dir: "data/snapshots"
+  database_path: "data/max_agent_lite_v3.db"
+  snapshots_dir: "data/snapshots_v3"
   host: "127.0.0.1"
-  port: 8765
+  port: 8766
 
 instruments:
   symbols:
@@ -21,7 +21,7 @@ instruments:
   primary_timeframe: "M1"
   confirm_timeframe: "M5"
   order_ttl_ms: 1500
-  magic_number: 202602
+  magic_number: 202603
 
 risk:
   risk_per_trade_pct: 0.50

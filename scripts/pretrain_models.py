@@ -109,8 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Shared expected-return ML and portfolio research audit."
     )
-    parser.add_argument("--db", default="data/max_agent.db", help="Path to SQLite database (default: data/max_agent.db)")
-    parser.add_argument("--snapshots-dir", default="data/snapshots", help="Directory to read Champion baselines")
+    parser.add_argument("--db", default="data/max_agent_lite_v3.db", help="Path to the isolated V3 SQLite database")
+    parser.add_argument("--snapshots-dir", default="data/snapshots_v3", help="Directory to read V3 Champion baselines")
     parser.add_argument("--config", default="config/default.yaml", help="Path to YAML config (default: config/default.yaml)")
     parser.add_argument("--csv-dir", default=None, help="Optional folder of MT5 History Center CSV/TSV files to import")
     parser.add_argument("--window-bars", type=int, default=0, help="Legacy minimum M1 read size; WFO uses all available local history")

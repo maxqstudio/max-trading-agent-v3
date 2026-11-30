@@ -68,6 +68,8 @@ def test_defaults_are_paper_and_live_disabled() -> None:
         ("mta2_dev_change_me_to_random_secret_32chars", False),
         ("x" * 23, False),
         ("mta2_" + "a1" * 20, True),
+        ("mta3_dev_change_me_to_random_secret_32chars", False),
+        ("mta3_" + "a1" * 20, True),
     ],
 )
 def test_token_strength(token: str, ok: bool) -> None:
@@ -204,8 +206,29 @@ def test_cors_rejects_foreign_origin(tmp_path: Path) -> None:
     pre = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-control-token,content-type"}
     evil = c.options("/api/control/mode", headers={"Origin": "https://evil.example", **pre})
     assert "access-control-allow-origin" not in {k.lower() for k in evil.headers}
-    good = c.options("/api/control/mode", headers={"Origin": "http://127.0.0.1:8765", **pre})
-    assert good.headers.get("access-control-allow-origin") == "http://127.0.0.1:8765"
+    good = c.options("/api/control/mode", headers={"Origin": "http://127.0.0.1:8766", **pre})
+    assert good.headers.get("access-control-allow-origin") == "http://127.0.0.1:8766"
+
+
+def test_bridge_requires_v3_identity_in_addition_to_bridge_token(tmp_path: Path) -> None:
+    orch = _orch(tmp_path)
+    sim = SimulatedMT5Bridge(symbols=orch.config.instruments.symbols, seed=4)
+    body = sim.step_and_build_sync().model_dump(mode="json")
+    c = _client(orch)
+    token_only = c.post("/api/bridge/sync", headers={"X-Bridge-Token": BRIDGE}, json=body)
+    wrong_identity = c.post(
+        "/api/bridge/sync",
+        headers={"X-Bridge-Token": BRIDGE, "X-Bridge-Identity": "MaxTradingBridge"},
+        json=body,
+    )
+    v3_identity = c.post(
+        "/api/bridge/sync",
+        headers={"X-Bridge-Token": BRIDGE, "X-Bridge-Identity": "MaxTradingBridgeLiteV3"},
+        json=body,
+    )
+    assert token_only.status_code == 401
+    assert wrong_identity.status_code == 401
+    assert v3_identity.status_code == 200
 
 
 def test_websocket_requires_token(tmp_path: Path) -> None:

@@ -1,27 +1,28 @@
 //+------------------------------------------------------------------+
-//|                                            MaxTradingBridge.mq5  |
-//|                                    Max Trading Agent v2 (MT5 EA) |
+//|                                    MaxTradingBridgeLiteV3.mq5   |
+//|                                 Max Trading Agent V3 Lite (EA)   |
 //| Zero-DLL Local HTTP/JSON Bridge + Independent Hard Risk Guard    |
 //+------------------------------------------------------------------+
-#property copyright "Max Trading Agent v2"
-#property version   "2.22"
+#property copyright "Max Trading Agent V3 Lite"
+#property version   "3.00"
 #property strict
 
 #include <Trade\Trade.mqh>
 #include <Trade\SymbolInfo.mqh>
 
 //--- Bridge Connection Inputs
-input string   BridgeUrl              = "http://127.0.0.1:8765/api/bridge/sync";
+input string   BridgeUrl              = "http://127.0.0.1:8766/api/bridge/sync";
 input string   BridgeAuthToken        = "";      // Filled in by setup_and_test.bat (never commit a real token)
 input int      SyncIntervalMs         = 350;      // Fast poll interval (ms)
 input int      WebTimeoutMs           = 2000;     // HTTP timeout (ms)
-input int      BackfillBars           = 20160;    // Startup M1 history bars (~14 days) for HTF/Ichimoku/DL warmup
+input int      BackfillBars           = 800000;   // Upper bar budget; calendar horizon controls actual coverage
+input int      BackfillDays           = 548;      // Target 18 months when broker history is available
 input int      BackfillChunkSize      = 500;      // Historical bars per sync tick (non-blocking chunked backfill)
 input string   LogicalSymbols         = "XAUUSD,EURUSD,GBPUSD,USDJPY"; // Watchlist (plain names). Missing ones are skipped
 input bool     IncludeChartSymbol     = true;     // Also trade the symbol of the chart the EA is on
 input string   SymbolSuffix           = "";       // Leave empty = auto-detect (e.g. ".m", "m", ".pro")
 input string   SymbolPrefix           = "";       // Leave empty = auto-detect
-input ulong    MagicNumber            = 202602;
+input ulong    MagicNumber            = 202603;
 
 //--- Independent MQL5 Hard Risk Guard (Safety Net)
 input double   HardMaxDailyDDPct      = 3.50;     // Hardware daily drawdown kill-switch (%)
@@ -42,6 +43,14 @@ int            g_backfillRemaining[];
 int            g_backfillRetries[];
 int            g_backfillPartialRetries[];
 bool           g_backfillShortPage[];
+datetime       g_historyBefore[];
+int            g_historyPendingSymbol = -1;
+int            g_historyPendingCount = 0;
+datetime       g_historyPendingBefore = 0;
+bool           g_historyReady = false;
+string         g_gapId = "", g_gapSymbol = "";
+datetime       g_gapFrom = 0, g_gapTo = 0;
+
 datetime       g_dayStartDate         = 0;
 double         g_dayStartEquity       = 0.0;
 datetime       g_lastPythonHeartbeat  = 0;
@@ -145,19 +154,68 @@ int CountOurPositions() {
    int count = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--) {
       ulong tk = PositionGetTicket(i);
-      if(tk > 0 && PositionGetInteger(POSITION_MAGIC) == (long)MagicNumber) count++;
+      if(tk > 0 && IsBridgeOwnedPosition(tk)) count++;
    }
    return count;
 }
 
-void FlattenAllPositions() {
+bool IsConfiguredBrokerSymbol(const string symbol) {
+   for(int i = 0; i < ArraySize(g_broker); i++) {
+      if(g_broker[i] == symbol) return true;
+   }
+   return false;
+}
+
+bool IsBridgeOwnedPosition(const ulong ticket) {
+   if(ticket == 0 || !PositionSelectByTicket(ticket)) return false;
+   string symbol = PositionGetString(POSITION_SYMBOL);
+   if(!IsConfiguredBrokerSymbol(symbol)) return false;
+   if(PositionGetInteger(POSITION_MAGIC) != (long)MagicNumber) return false;
+   if(StringFind(PositionGetString(POSITION_COMMENT), "mta3_") != 0) return false;
+
+   long marginMode = AccountInfoInteger(ACCOUNT_MARGIN_MODE);
+   if(marginMode == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) return true;
+   if(marginMode != ACCOUNT_MARGIN_MODE_RETAIL_NETTING && marginMode != ACCOUNT_MARGIN_MODE_EXCHANGE) return false;
+
+   // Netting positions can aggregate multiple strategies or manual trades. Verify every trade
+   // deal attached to the current position identifier; any foreign or unverifiable deal blocks it.
+   long positionId = PositionGetInteger(POSITION_IDENTIFIER);
+   if(positionId <= 0 || !HistorySelectByPosition(positionId)) return false;
+   bool foundOwnedTrade = false;
+   for(int i = 0; i < HistoryDealsTotal(); i++) {
+      ulong deal = HistoryDealGetTicket(i);
+      if(deal == 0) continue;
+      long type = HistoryDealGetInteger(deal, DEAL_TYPE);
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+      if(HistoryDealGetInteger(deal, DEAL_MAGIC) != (long)MagicNumber) return false;
+      long entry = HistoryDealGetInteger(deal, DEAL_ENTRY);
+      if(entry == DEAL_ENTRY_IN || entry == DEAL_ENTRY_INOUT) {
+         if(StringFind(HistoryDealGetString(deal, DEAL_COMMENT), "mta3_") != 0) return false;
+         foundOwnedTrade = true;
+      }
+   }
+   return foundOwnedTrade;
+}
+
+bool TradeRequestSucceeded(const bool apiAccepted) {
+   if(!apiAccepted) return false;
+   uint code = g_trade.ResultRetcode();
+   return code == TRADE_RETCODE_DONE || code == TRADE_RETCODE_DONE_PARTIAL || code == TRADE_RETCODE_NO_CHANGES;
+}
+
+void FlattenAllPositions(int &closedCount, int &skippedCount, int &failedCount) {
+   closedCount = 0;
+   skippedCount = 0;
+   failedCount = 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--) {
       ulong tk = PositionGetTicket(i);
       if(tk == 0) continue;
-      if(PositionGetInteger(POSITION_MAGIC) != (long)MagicNumber) continue;
+      if(!IsBridgeOwnedPosition(tk)) { skippedCount++; continue; }
       string sym = PositionGetString(POSITION_SYMBOL);
       g_trade.SetTypeFilling(DetectFillingMode(sym));
-      g_trade.PositionClose(tk, 30);
+      bool apiAccepted = g_trade.PositionClose(tk, 30);
+      if(TradeRequestSucceeded(apiAccepted)) closedCount++;
+      else failedCount++;
    }
 }
 
@@ -225,27 +283,30 @@ void ExecuteCommand(const string obj) {
       return;
    }
 
-   // 3. Emergency Flatten Always Allowed
+   // 3. Emergency flatten remains scoped to verifiably V3-owned tickets.
    if(action == "FLATTEN_ALL") {
-      FlattenAllPositions();
-      PushAck(cid, "FILLED", 0, 0.0, 0.0, 0.0, 0, "All positions flattened");
+      int closedCount = 0, skippedCount = 0, failedCount = 0;
+      FlattenAllPositions(closedCount, skippedCount, failedCount);
+      string summary = StringFormat("V3 flatten closed=%d skipped_unowned=%d failed=%d", closedCount, skippedCount, failedCount);
+      PushAck(cid, failedCount == 0 ? "FILLED" : "REJECTED", 0, 0.0, 0.0, 0.0, failedCount, summary);
       return;
    }
 
    if(action == "CLOSE") {
-      if(PositionSelectByTicket(ticket)) {
+      if(IsBridgeOwnedPosition(ticket)) {
          string psym = PositionGetString(POSITION_SYMBOL);
          g_trade.SetTypeFilling(DetectFillingMode(psym));
-         bool ok = g_trade.PositionClose(ticket, 30);
+         bool apiAccepted = g_trade.PositionClose(ticket, 30);
+         bool ok = TradeRequestSucceeded(apiAccepted);
          PushAck(cid, ok ? "FILLED" : "REJECTED", ticket, g_trade.ResultPrice(), 0.0, 0.0, (int)g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
       } else {
-         PushAck(cid, "REJECTED", ticket, 0.0, 0.0, 0.0, 0, "Ticket not found");
+         PushAck(cid, "REJECTED", ticket, 0.0, 0.0, 0.0, 9006, "Ticket is missing, foreign, or cannot be verified as V3-owned");
       }
       return;
    }
 
    if(action == "PARTIAL_CLOSE") {
-      if(PositionSelectByTicket(ticket)) {
+      if(IsBridgeOwnedPosition(ticket)) {
          string psym = PositionGetString(POSITION_SYMBOL);
          double curVol = PositionGetDouble(POSITION_VOLUME);
          double minVol = SymbolInfoDouble(psym, SYMBOL_VOLUME_MIN);
@@ -253,21 +314,27 @@ void ExecuteCommand(const string obj) {
          double closeVol = MathFloor((curVol * 0.5) / stepVol) * stepVol;
          if(closeVol >= minVol && (curVol - closeVol) >= minVol) {
             g_trade.SetTypeFilling(DetectFillingMode(psym));
-            bool ok = g_trade.PositionClosePartial(ticket, closeVol, 30);
+            bool apiAccepted = g_trade.PositionClosePartial(ticket, closeVol, 30);
+            bool ok = TradeRequestSucceeded(apiAccepted);
             PushAck(cid, ok ? "FILLED" : "REJECTED", ticket, g_trade.ResultPrice(), 0.0, 0.0, (int)g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
          } else {
             PushAck(cid, "REJECTED", ticket, 0.0, 0.0, 0.0, 0, "Volume too small for partial close");
          }
+      } else {
+         PushAck(cid, "REJECTED", ticket, 0.0, 0.0, 0.0, 9006, "Ticket is missing, foreign, or cannot be verified as V3-owned");
       }
       return;
    }
 
    if(action == "MODIFY") {
-      if(PositionSelectByTicket(ticket)) {
+      if(IsBridgeOwnedPosition(ticket)) {
          string psym = PositionGetString(POSITION_SYMBOL);
          int digs = (int)SymbolInfoInteger(psym, SYMBOL_DIGITS);
-         bool ok = g_trade.PositionModify(ticket, NormalizeDouble(sl, digs), NormalizeDouble(tp, digs));
+         bool apiAccepted = g_trade.PositionModify(ticket, NormalizeDouble(sl, digs), NormalizeDouble(tp, digs));
+         bool ok = TradeRequestSucceeded(apiAccepted);
          PushAck(cid, ok ? "FILLED" : "REJECTED", ticket, 0.0, 0.0, 0.0, (int)g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+      } else {
+         PushAck(cid, "REJECTED", ticket, 0.0, 0.0, 0.0, 9006, "Ticket is missing, foreign, or cannot be verified as V3-owned");
       }
       return;
    }
@@ -276,8 +343,15 @@ void ExecuteCommand(const string obj) {
    if(action == "OPEN") {
       double ddPct = ComputeDailyDDPct();
       if(ddPct >= HardMaxDailyDDPct) {
-         if(AutoFlattenOnHardDD) FlattenAllPositions();
+         if(AutoFlattenOnHardDD) {
+            int closedCount = 0, skippedCount = 0, failedCount = 0;
+            FlattenAllPositions(closedCount, skippedCount, failedCount);
+         }
          PushAck(cid, "REJECTED", 0, 0.0, 0.0, 0.0, 9001, "MQL5 Hard Daily DD Limit breached");
+         return;
+      }
+      if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) {
+         PushAck(cid, "REJECTED", 0, 0.0, 0.0, 0.0, 9005, "V3 order entry requires a hedging account; netting/exchange is fail-closed");
          return;
       }
       if(CountOurPositions() >= HardMaxPositions) {
@@ -386,7 +460,7 @@ string BuildBrokerClosesJson(const long serverOffset) {
    for(int i = 0; i < ArraySize(g_pendingCloseIds); i++) {
       ulong id = g_pendingCloseIds[i];
       if(!HistorySelectByPosition(id)) continue;
-      bool owned = false;
+      bool allOwned = true, foundTrade = false;
       double openVolume = 0.0, closeVolume = 0.0, exitValue = 0.0;
       double pnl = 0.0, commission = 0.0;
       long openTime = 0, closeTime = 0;
@@ -397,6 +471,7 @@ string BuildBrokerClosesJson(const long serverOffset) {
          if(deal == 0) continue;
          long type = HistoryDealGetInteger(deal, DEAL_TYPE);
          if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+         foundTrade = true;
          long entry = HistoryDealGetInteger(deal, DEAL_ENTRY);
          double volume = HistoryDealGetDouble(deal, DEAL_VOLUME);
          double cost = HistoryDealGetDouble(deal, DEAL_COMMISSION) + HistoryDealGetDouble(deal, DEAL_FEE);
@@ -406,7 +481,8 @@ string BuildBrokerClosesJson(const long serverOffset) {
             long stamp = HistoryDealGetInteger(deal, DEAL_TIME_MSC);
             if(openTime == 0 || stamp < openTime) openTime = stamp;
             openVolume += volume;
-            if(HistoryDealGetInteger(deal, DEAL_MAGIC) == (long)MagicNumber) owned = true;
+            if(HistoryDealGetInteger(deal, DEAL_MAGIC) != (long)MagicNumber ||
+               StringFind(HistoryDealGetString(deal, DEAL_COMMENT), "mta3_") != 0) allOwned = false;
          } else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY) {
             closeVolume += volume;
             exitValue += volume * HistoryDealGetDouble(deal, DEAL_PRICE);
@@ -418,7 +494,7 @@ string BuildBrokerClosesJson(const long serverOffset) {
             }
          }
       }
-      if(!owned || openTime <= 0 || closeTime < openTime || closeVolume <= 0.0 || MathAbs(openVolume - closeVolume) > 0.00001) continue;
+      if(!allOwned || !foundTrade || openTime <= 0 || closeTime < openTime || closeVolume <= 0.0 || MathAbs(openVolume - closeVolume) > 0.00001) continue;
       if(!first) items += ",";
       first = false;
       items += "{\"position_id\":" + IntegerToString((long)id) +
@@ -430,6 +506,32 @@ string BuildBrokerClosesJson(const long serverOffset) {
                ",\"exit_reason\":\"" + reason + "\"}";
    }
    return items + "],";
+}
+
+string AccountMarginModeName() {
+   long mode = AccountInfoInteger(ACCOUNT_MARGIN_MODE);
+   if(mode == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) return "HEDGING";
+   if(mode == ACCOUNT_MARGIN_MODE_RETAIL_NETTING) return "NETTING";
+   if(mode == ACCOUNT_MARGIN_MODE_EXCHANGE) return "EXCHANGE";
+   return "UNKNOWN";
+}
+
+string HistoryRatesJson(const string logical, const int digs, MqlRates &hRates[], const int copied) {
+   string j = "";
+   bool firstHist = true;
+      ArraySetAsSeries(hRates, false);
+      for(int k = 0; k < copied; k++) {
+         if(!firstHist) j += ",";
+         firstHist = false;
+         j += "{\"symbol\":\"" + logical + "\",\"timeframe\":\"M1\",\"timestamp\":" + IntegerToString((long)hRates[k].time) +
+              ",\"open\":" + DoubleToString(hRates[k].open, digs) +
+              ",\"high\":" + DoubleToString(hRates[k].high, digs) +
+              ",\"low\":" + DoubleToString(hRates[k].low, digs) +
+              ",\"close\":" + DoubleToString(hRates[k].close, digs) +
+              ",\"volume\":" + IntegerToString((long)hRates[k].tick_volume) +
+              ",\"spread_points\":" + IntegerToString(hRates[k].spread) + "}";
+      }
+   return j;
 }
 
 string BuildSyncJson() {
@@ -453,6 +555,7 @@ string BuildSyncJson() {
    j += "\"daily_pnl\":" + DoubleToString(dpnl, 2) + ",";
    j += "\"daily_dd_pct\":" + DoubleToString(ddPct, 4) + ",";
    j += "\"currency\":\"" + AccountInfoString(ACCOUNT_CURRENCY) + "\",";
+   j += "\"margin_mode\":\"" + AccountMarginModeName() + "\",";
    j += "\"is_demo\":" + (isDemo ? "true" : "false") + "},";
 
    // Hard Guard Telemetry
@@ -462,7 +565,7 @@ string BuildSyncJson() {
    j += "\"hard_max_positions\":" + IntegerToString(HardMaxPositions) + ",";
    j += "\"heartbeat_timeout_sec\":" + IntegerToString(HeartbeatTimeoutSec) + ",";
    j += "\"order_ttl_ms\":" + IntegerToString(DefaultOrderTTLMs) + ",";
-   j += "\"ea_version\":\"2.2.2\",\"synced\":true},";
+   j += "\"ea_version\":\"3.0.0\",\"synced\":true},";
    j += "\"server_utc_offset_sec\":" + IntegerToString(ServerUtcOffsetSec()) + ",";
    j += BuildCalendarJson();
    j += BuildBrokerClosesJson(ServerUtcOffsetSec());
@@ -511,56 +614,77 @@ string BuildSyncJson() {
    }
    j += "],";
 
-   // Chunked Startup Historical M1 Backfill (newest -> oldest so live chart candles never disappear!)
+   j += "\"history_resume_requested\":" + (g_historyReady ? "false" : "true") + ",";
+   g_historyPendingSymbol = -1;
+   // Timestamp cursors remain stable as new M1 candles arrive.
    j += "\"history_bars\":[";
-   bool firstHist = true;
+   string gapResult = "";
+   if(g_gapId != "" && g_gapFrom > 0 && g_gapTo >= g_gapFrom && g_gapTo - g_gapFrom <= 499*60) {
+      string bs = BrokerOf(g_gapSymbol);
+      MqlRates gapRates[];
+      ResetLastError();
+      int copied = CopyRates(bs, PERIOD_M1, g_gapFrom, g_gapTo, gapRates);
+      int error = GetLastError();
+      bool synced = (bool)SeriesInfoInteger(bs, PERIOD_M1, SERIES_SYNCHRONIZED);
+      for(int k = 0; k < copied; k++) {
+         if(gapRates[k].time < g_gapFrom || gapRates[k].time > g_gapTo) {
+            copied = -1;
+            error = -32001; // Reject out-of-range terminal returns, even with an API success code.
+            break;
+         }
+      }
+      if(copied > 0) j += HistoryRatesJson(g_gapSymbol, (int)SymbolInfoInteger(bs, SYMBOL_DIGITS), gapRates, copied);
+      gapResult = "\"history_gap_result\":{\"request_id\":\"" + g_gapId + "\",\"copied\":" + IntegerToString(copied) +
+         ",\"synchronized\":" + (synced ? "true" : "false") + ",\"error\":" + IntegerToString(error) + "},";
+   }
    int chunkBudget = BackfillChunkSize > 0 ? BackfillChunkSize : 500;
    int targetBars  = MathMax(0, BackfillBars);
    for(int i = 0; i < nSym; i++) {
-      if(g_backfillRemaining[i] <= 0 || targetBars <= 0) continue;
+      if(g_gapId != "") break;
+      if(!g_historyReady || g_backfillRemaining[i] <= 0 || targetBars <= 0) continue;
+      if(g_historyBefore[i] < TimeCurrent() - (long)BackfillDays * 86400) continue;
       string bs = g_broker[i];
       int digs  = (int)SymbolInfoInteger(bs, SYMBOL_DIGITS);
-      int fetchedSoFar = targetBars - g_backfillRemaining[i];
-      int startShift   = fetchedSoFar + 1; // shift 1 = newest closed bar first, then older chunks
       int take         = MathMin(g_backfillRemaining[i], chunkBudget);
       MqlRates hRates[];
-      int copied = CopyRates(bs, PERIOD_M1, startShift, take, hRates);
+      int copied = CopyRates(bs, PERIOD_M1, g_historyBefore[i], take, hRates);
       if(copied <= 0) {
-         // Retry page reads while MT5 downloads history; a short page gets 3 no-progress retries.
+         // Retain failed cursors while MT5 downloads/builds history.
          if(g_backfillShortPage[i]) {
             g_backfillPartialRetries[i]++;
-            if(g_backfillPartialRetries[i] >= 3) g_backfillRemaining[i] = 0;
+            if(g_backfillPartialRetries[i] % 100 == 1) Print("V3 history stalled: ", bs, " cursor=", g_historyBefore[i], " error=", GetLastError());
          } else {
             g_backfillRetries[i]++;
-            if(g_backfillRetries[i] >= 10) g_backfillRemaining[i] = 0;
+            if(g_backfillRetries[i] % 100 == 1) Print("V3 history pending: ", bs, " cursor=", g_historyBefore[i], " error=", GetLastError());
          }
          continue;
       }
       g_backfillRetries[i] = 0;
-      g_backfillRemaining[i] = MathMax(0, g_backfillRemaining[i] - copied);
+      ArraySetAsSeries(hRates, false);
+      if(hRates[0].time > g_historyBefore[i] || hRates[copied-1].time > g_historyBefore[i]) {
+         g_backfillPartialRetries[i]++;
+         if(g_backfillPartialRetries[i] % 100 == 1) Print("V3 history OUT_OF_RANGE_RETURN: ", bs,
+            " requested_before=", g_historyBefore[i], " returned_first=", hRates[0].time,
+            " terminal_maxbars=", TerminalInfoInteger(TERMINAL_MAXBARS));
+         continue;
+      }
+      g_historyPendingSymbol = i;
+      g_historyPendingCount = copied;
+      g_historyPendingBefore = hRates[0].time - 1;
       if(copied < take) {
-         // The returned bars are contiguous; resume at the next older shift and retry a stalled page 3 times.
+         // A short read remains retryable; it does not establish the broker history limit.
          g_backfillShortPage[i] = true;
          g_backfillPartialRetries[i] = 0;
       } else {
          g_backfillShortPage[i] = false;
          g_backfillPartialRetries[i] = 0;
       }
-      ArraySetAsSeries(hRates, false);
-      for(int k = 0; k < copied; k++) {
-         if(!firstHist) j += ",";
-         firstHist = false;
-         j += "{\"symbol\":\"" + g_logical[i] + "\",\"timeframe\":\"M1\",\"timestamp\":" + IntegerToString((long)hRates[k].time) +
-              ",\"open\":" + DoubleToString(hRates[k].open, digs) +
-              ",\"high\":" + DoubleToString(hRates[k].high, digs) +
-              ",\"low\":" + DoubleToString(hRates[k].low, digs) +
-              ",\"close\":" + DoubleToString(hRates[k].close, digs) +
-              ",\"volume\":" + IntegerToString((long)hRates[k].tick_volume) +
-              ",\"spread_points\":" + IntegerToString(hRates[k].spread) + "}";
-      }
+      j += HistoryRatesJson(g_logical[i], digs, hRates, copied);
       break; // one symbol chunk per 350ms tick keeps every HTTP request fast & compact
    }
    j += "],";
+
+   j += gapResult;
 
    // Symbol Specs (sent on init and every 60s)
    j += "\"symbol_specs\":[";
@@ -592,7 +716,7 @@ string BuildSyncJson() {
    for(int i = PositionsTotal() - 1; i >= 0; i--) {
       ulong tk = PositionGetTicket(i);
       if(tk == 0) continue;
-      if(PositionGetInteger(POSITION_MAGIC) != (long)MagicNumber) continue;
+      if(!IsBridgeOwnedPosition(tk)) continue;
       string psym = PositionGetString(POSITION_SYMBOL);
       string logSym = psym;
       for(int s = 0; s < nSym; s++) { if(g_broker[s] == psym) { logSym = g_logical[s]; break; } }
@@ -639,6 +763,41 @@ string BuildSyncJson() {
 //| Parse & Dispatch Commands Array from Response JSON               |
 //+------------------------------------------------------------------+
 void ProcessResponse(const string resp) {
+   g_gapId = "";
+   int gapStart = StringFind(resp, "\"history_gap_request\":");
+   if(gapStart >= 0) {
+      int objectStart = StringFind(resp, "{", gapStart);
+      int nextComma = StringFind(resp, ",", gapStart);
+      if(objectStart >= 0 && (nextComma < 0 || objectStart < nextComma)) {
+         int objectEnd = StringFind(resp, "}", objectStart);
+         if(objectEnd > objectStart) {
+            string gap = StringSubstr(resp, objectStart, objectEnd-objectStart+1);
+            g_gapId = JsonGetStr(gap, "request_id");
+            g_gapSymbol = JsonGetStr(gap, "symbol");
+            g_gapFrom = (datetime)JsonGetNum(gap, "from_ts");
+            g_gapTo = (datetime)JsonGetNum(gap, "to_ts");
+         }
+      }
+   }
+   if(!g_historyReady) {
+      int resumeStart = StringFind(resp, "\"history_resume\":");
+      if(resumeStart >= 0) {
+         int resumeEnd = StringFind(resp, "}", resumeStart);
+         string resume = StringSubstr(resp, resumeStart, resumeEnd - resumeStart + 1);
+         for(int i = 0; i < ArraySize(g_logical); i++) {
+            long before = (long)JsonGetNum(resume, g_logical[i]);
+            if(before > 0) g_historyBefore[i] = (datetime)before;
+         }
+         g_historyReady = true;
+      }
+   }
+   // Only a successful backend sync may advance the historical download cursor.
+   if(g_historyPendingSymbol >= 0) {
+      int i = g_historyPendingSymbol;
+      g_historyBefore[i] = g_historyPendingBefore;
+      g_backfillRemaining[i] = MathMax(0, g_backfillRemaining[i] - g_historyPendingCount);
+      g_historyPendingSymbol = -1;
+   }
    ArrayResize(g_pendingCloseIds, 0);
    string key = "\"pending_close_ids\":[";
    int start = StringFind(resp, key);
@@ -742,6 +901,7 @@ void AddSymbol(const string logical, const string broker) {
    ArrayResize(g_backfillRetries, n + 1);
    ArrayResize(g_backfillPartialRetries, n + 1);
    ArrayResize(g_backfillShortPage, n + 1);
+   ArrayResize(g_historyBefore, n + 1);
    g_logical[n] = logical;
    g_broker[n] = broker;
    g_lastBarTime[n] = 0;
@@ -749,13 +909,15 @@ void AddSymbol(const string logical, const string broker) {
    g_backfillRetries[n] = 0;
    g_backfillPartialRetries[n] = 0;
    g_backfillShortPage[n] = false;
+   g_historyBefore[n] = iTime(broker, PERIOD_M1, 0) - 1;
+   if(g_historyBefore[n] <= 0) g_historyBefore[n] = TimeCurrent() - 60;
    SymbolSelect(broker, true);
 }
 
 string SyncErrorHint(const int code, const int err) {
-   if(code == -1 && err == 4014) return "URL not allowed. Tools > Options > Expert Advisors > Allow WebRequest, add http://127.0.0.1:8765";
+   if(code == -1 && err == 4014) return "URL not allowed. Tools > Options > Expert Advisors > Allow WebRequest, add http://127.0.0.1:8766";
    if(code == -1 && (err == 5203 || err == 4060)) return "Cannot reach the robot (backend). Run start_all.bat first";
-   if(code == 401 || code == 403) return "Wrong token. Set BridgeAuthToken = BRIDGE_AUTH_TOKEN from .env, or run start_all.bat again";
+   if(code == 401 || code == 403) return "Wrong V3 bridge token or identity. Run V3 start_all.bat to refresh the V3 EA";
    if(code == 422) return "Backend rejected the data (422). Update the repo and the EA";
    if(code == 503) return "Backend not ready or weak server token. Run start_all.bat --setup";
    return "Check the robot window (start_all.bat) for details";
@@ -766,7 +928,7 @@ string SyncErrorHint(const int code, const int err) {
 //+------------------------------------------------------------------+
 int OnInit() {
    if(StringLen(BridgeAuthToken) < 24 || StringFind(BridgeAuthToken, "change_me") >= 0) {
-      Print("MaxTradingBridge: BridgeAuthToken is empty or a placeholder. Copy BRIDGE_AUTH_TOKEN from .env into the EA inputs.");
+      Print("MaxTradingBridgeLiteV3: token is empty or a placeholder. Set V3_BRIDGE_AUTH_TOKEN through V3 setup.");
       return(INIT_PARAMETERS_INCORRECT);
    }
    string watch[];
@@ -784,17 +946,17 @@ int OnInit() {
    for(int i = 0; i < n; i++) {
       if(watch[i] == "") continue;
       string b = ResolveBroker(watch[i]);
-      if(b == "") { Print("MaxTradingBridge: broker has no ", watch[i], ", skipped"); continue; }
+      if(b == "") { Print("MaxTradingBridgeLiteV3: broker has no ", watch[i], ", skipped"); continue; }
       AddSymbol(watch[i], b);
    }
    string mapping = "";
    for(int i = 0; i < ArraySize(g_logical); i++) mapping += (i > 0 ? ", " : "") + g_logical[i] + "=" + g_broker[i];
-   Print("MaxTradingBridge: prefix='", g_prefix, "' suffix='", g_suffix, "' symbols: ", mapping);
+   Print("MaxTradingBridgeLiteV3: prefix='", g_prefix, "' suffix='", g_suffix, "' symbols: ", mapping);
    g_dayStartEquity      = AccountInfoDouble(ACCOUNT_EQUITY);
    g_dayStartDate        = TimeGMT();
    g_lastPythonHeartbeat = TimeGMT();
    EventSetMillisecondTimer(SyncIntervalMs);
-   Print("MaxTradingBridge v2.22 initialized. Bridge URL: ", BridgeUrl);
+   Print("MaxTradingBridgeLiteV3 v3.00 initialized. Bridge URL: ", BridgeUrl);
    return(INIT_SUCCEEDED);
 }
 
@@ -805,7 +967,8 @@ void OnDeinit(const int reason) {
 void OnTimer() {
    // Independent Hard DD check even if Python is offline
    if(ComputeDailyDDPct() >= HardMaxDailyDDPct && AutoFlattenOnHardDD) {
-      FlattenAllPositions();
+      int closedCount = 0, skippedCount = 0, failedCount = 0;
+      FlattenAllPositions(closedCount, skippedCount, failedCount);
    }
 
    string payload = BuildSyncJson();
@@ -815,7 +978,7 @@ void OnTimer() {
 
    char result[];
    string resultHeaders;
-   string headers = "Content-Type: application/json\r\nX-Bridge-Token: " + BridgeAuthToken + "\r\n";
+   string headers = "Content-Type: application/json\r\nX-Bridge-Token: " + BridgeAuthToken + "\r\nX-Bridge-Identity: MaxTradingBridgeLiteV3\r\n";
 
    ResetLastError();
    int code = WebRequest("POST", BridgeUrl, headers, WebTimeoutMs, postData, result, resultHeaders);
@@ -823,8 +986,8 @@ void OnTimer() {
    if(code == 200) {
       g_lastPythonHeartbeat = TimeGMT();
       if(!g_connected) {
-         Print("MaxTradingBridge: CONNECTED to robot (", BridgeUrl, ")");
-         Comment("MaxTradingBridge v2.22 | CONNECTED to robot | ", ArraySize(g_logical), " symbols");
+         Print("MaxTradingBridgeLiteV3: CONNECTED to V3 service (", BridgeUrl, ")");
+         Comment("MaxTradingBridgeLiteV3 v3.00 | CONNECTED | ", ArraySize(g_logical), " symbols");
       }
       g_connected = true;
       string respStr = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
@@ -833,8 +996,8 @@ void OnTimer() {
       // Always say why the sync failed (at most every 10 s), so the Experts tab is never silent.
       if(g_connected || code != g_lastSyncCode || TimeGMT() - g_lastErrorPrint >= 10) {
          string hint = SyncErrorHint(code, err);
-         Print("MaxTradingBridge: sync GAGAL (http=", code, ", err=", err, "). ", hint);
-         Comment("MaxTradingBridge v2.22 | NOT CONNECTED (http=", code, ", err=", err, ")\n", hint);
+         Print("MaxTradingBridgeLiteV3: sync failed (http=", code, ", err=", err, "). ", hint);
+         Comment("MaxTradingBridgeLiteV3 v3.00 | NOT CONNECTED (http=", code, ", err=", err, ")\n", hint);
          g_lastErrorPrint = TimeGMT();
       }
       g_connected = false;

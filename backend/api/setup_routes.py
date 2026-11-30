@@ -53,7 +53,7 @@ def register_setup_routes(api: APIRouter, orch: TradingOrchestrator, env_path: s
     def mt5_view() -> dict[str, Any]:
         return {
             "bridge_connected": bool(orch.last_bridge_sync_ms) and orch.get_live_state_snapshot()["bridge_connected"],
-            "bridge_url": "http://127.0.0.1:8765/api/bridge/sync",
+            "bridge_url": "http://127.0.0.1:8766/api/bridge/sync",
             "bridge_token_masked": _mask(orch.env.bridge_auth_token),
             "symbols": list(orch.config.instruments.symbols),
             "account_is_demo": orch.account.is_demo,
