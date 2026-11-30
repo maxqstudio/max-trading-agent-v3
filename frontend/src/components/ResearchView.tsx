@@ -32,7 +32,77 @@ interface SharedReturnMetrics {
   policy: { normal: number; hitrun: number; no_trade: number; mean_net_money_per_opportunity: number; normal_baseline_mean_money: number; hitrun_baseline_mean_money: number } | null;
 }
 
+interface DimensionMetrics {
+  symbol: string;
+  strategy_id: string;
+  regime: string;
+  style: string;
+  samples?: number;
+  total_trades?: number;
+  net_money?: number;
+  profit_factor?: number | null;
+  win_rate?: number;
+  sharpe_ratio?: number | null;
+  max_drawdown_pct?: number;
+  mean_predicted_r?: number | null;
+  mean_realized_r?: number | null;
+  expected_r?: number | null;
+  realized_r?: number | null;
+  mae_r?: number | null;
+  rmse_r?: number | null;
+  baseline_rmse_r?: number | null;
+  prediction_mae_r?: number | null;
+  transaction_costs?: { commission: number; spread: number; slippage: number };
+}
+
+interface PortfolioBookMetrics {
+  net_money: number;
+  realized_money?: number;
+  closed_trades: number;
+  open_positions: number;
+  max_drawdown_pct: number;
+  profit_factor?: number | null;
+  win_rate?: number;
+  sharpe_ratio?: number | null;
+  expected_r?: number | null;
+  realized_r?: number | null;
+  prediction_mae_r?: number | null;
+  max_positions?: number;
+  max_margin_proxy_money?: number;
+  data_gaps_with_exposure?: number;
+  transaction_costs?: { commission: number; spread: number; slippage: number };
+  equity_curve?: Array<{ day_utc: number; equity: number }>;
+  by_dimension?: DimensionMetrics[];
+}
+
+interface PortfolioMetrics {
+  status: string;
+  report_id?: string;
+  persisted?: boolean;
+  checks?: Record<string, boolean>;
+  books: Record<string, PortfolioBookMetrics>;
+  limitations?: string[];
+}
+
 interface AuditPayload {
+  walk_forward?: {
+    status: string;
+    configuration?: Record<string, number>;
+    eligible_symbols?: string[];
+    excluded_symbols?: Record<string, { reason: string; bars: number; start_utc: number; end_utc: number; duplicate_timestamps?: number; off_minute_grid?: number; gaps_over_60_seconds?: number; max_gap_seconds?: number }>;
+    data_quality?: Record<string, { duplicate_timestamps: number; off_minute_grid: number; gaps_over_60_seconds: number; max_gap_seconds: number; invalid_bar_identity: number }>;
+    fold_count?: number;
+    folds?: Array<{ fold: number; status: string; train_pairs: number; validation_pairs: number; oos_pairs: number }>;
+    combined_oos?: {
+      predictions: number;
+      unique_opportunities: number;
+      by_dimension?: DimensionMetrics[];
+      policy_by_symbol?: Record<string, { opportunities: number; normal: number; hitrun: number; no_trade: number; net_money: number }>;
+      by_style: Record<string, { samples: number; mae_r: number | null; rmse_r: number | null; baseline_rmse_r: number | null }>;
+      policy: { normal: number; hitrun: number; no_trade: number; mean_net_money_per_opportunity: number | null };
+    };
+    portfolio?: PortfolioMetrics | null;
+  };
   shared_return?: {
     status: string;
     train_pairs: number;
@@ -41,17 +111,10 @@ interface AuditPayload {
     artifact_saved: boolean;
     validation: SharedReturnMetrics | null;
     gate: SharedReturnMetrics | null;
-    portfolio?: {
-      status: string;
-      report_id: string;
-      persisted: boolean;
-      checks: Record<string, boolean>;
-      books: Record<string, { net_money: number; realized_money: number; closed_trades: number; open_positions: number; max_drawdown_pct: number; max_positions: number; max_margin_proxy_money: number; data_gaps_with_exposure: number }>;
-      limitations: string[];
-    } | null;
+    portfolio?: PortfolioMetrics | null;
   } | null;
   generated_utc: string;
-  window_bars: number;
+  window_bars?: number;
   server_offset_sec: number;
   dry_run: boolean;
   force: boolean;
@@ -74,12 +137,13 @@ interface AuditPayload {
 
 const phaseLabels: Record<string, string> = {
   loading_bars: 'Loading closed bars...',
-  replaying: 'Replaying historical bars...',
-  paired_replay: 'Building paired Normal / Hit & Run dataset...',
-  shared_return_training: 'Training shared expected-return model...',
-  portfolio_replay: 'Replaying final-holdout portfolios...',
-  training_and_validation: 'Training & validating...',
-  saving_results: 'Saving audit results...',
+  loading_experiences: 'Reading completed Paper experiences...',
+  historical_paired_replay: 'Replaying historical Normal / Hit & Run outcomes...',
+  rolling_walk_forward: 'Running rolling walk-forward folds...',
+  rolling_portfolio_replay: 'Replaying the combined OOS portfolio...',
+  final_untouched_holdout_training: 'Evaluating the untouched holdout...',
+  final_holdout_portfolio_replay: 'Replaying the final holdout portfolio...',
+  saving_results: 'Saving training evidence...',
 };
 
 interface ResearchStatus {
@@ -87,24 +151,132 @@ interface ResearchStatus {
   phase?: string | null;
   last_job?: {
     status: string;
-    window_bars?: number | null;
     dry_run?: boolean;
     message?: string;
     challenger_status?: string;
   } | null;
-  window_bars_default: number;
   server_offset_sec: number;
   coverage: CoverageRow[];
-  shared_champion: { trained: boolean; train_pairs: number; version: string; registry_error: string | null };
+  shared_champion: { trained: boolean; train_pairs: number; model_version: string | null; availability_reason: string; registry_error: string | null };
+  experiences?: { total: number; with_features: number; sources: Array<{ source: string; weight: number; total: number; with_features: number }> };
+  paired_experiences?: {
+    collected_paper_rows: number;
+    eligible_style_rows: number;
+    valid_paired_experiences: number;
+    incomplete_pairs: number;
+    duplicate_pairs: number;
+    rejected: Record<string, number>;
+    composition_by_source: Record<string, number>;
+    composition_by_symbol: Record<string, number>;
+  };
+  training_status?: {
+    status: string;
+    phase?: string | null;
+    running: boolean;
+    last_error?: string | null;
+    last_attempt_ms?: number | null;
+    last_successful_training_ms?: number | null;
+    next_scheduled_training_ms?: number | null;
+    dataset_watermark?: number;
+    last_dataset_id?: string | null;
+    last_trained_model_version?: string | null;
+    last_dataset_composition?: {
+      training_sources?: Record<string, number>;
+      training_symbols?: Record<string, number>;
+      paper_pairs_in_final_fit?: number;
+      paper_pairs_collected?: number;
+      valid_pairs_in_final_fit?: number;
+      model_fit_completed?: boolean;
+    };
+    walk_forward_progress?: { completed_folds: number; total_folds: number; current_fold?: number | null; trained_folds?: number };
+    last_result?: { status?: string; research_status?: string };
+    model?: { model_version?: string | null; availability_reason?: string };
+  };
+  training_configuration?: { schedule_interval_minutes: number; minimum_new_paired_experiences: number; source_weights: Record<string, number> };
+  last_shared_evolution?: { status: string; walk_forward?: { status: string; fold_count?: number; oos_predictions?: number; unique_oos_opportunities?: number }; portfolio_status?: string | null } | null;
+  champion?: { version_id: string; status: string; oos_metrics: Record<string, number>; note: string };
+  challenger?: { version_id: string; status: string; oos_metrics: Record<string, number>; shadow_trades: number; shadow_pf: number; shadow_max_dd_pct: number; rejection_reason: string } | null;
   last_audit: AuditPayload | null;
 }
 
 const fmt = (v: number | null | undefined, d = 4) =>
-  v == null || !Number.isFinite(v) ? '—' : v.toFixed(d);
+  v == null || !Number.isFinite(v) ? 'N/A' : v.toFixed(d);
+
+const EquityCurve: React.FC<{ points?: Array<{ day_utc: number; equity: number }> }> = ({ points = [] }) => {
+  if (points.length < 2) return <p className="text-[#8A9BB5]">At least two daily marks are needed to draw an equity curve.</p>;
+  const values = points.map((point) => point.equity);
+  const low = Math.min(...values);
+  const span = Math.max(...values) - low || 1;
+  const line = points.map((point, index) => {
+    const x = (index / (points.length - 1)) * 600;
+    const y = 120 - ((point.equity - low) / span) * 108;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  const first = new Date(points[0].day_utc * 86_400_000).toLocaleDateString();
+  const last = new Date(points[points.length - 1].day_utc * 86_400_000).toLocaleDateString();
+  return (
+    <div className="space-y-1">
+      <svg role="img" aria-label={`Daily marked equity from ${first} to ${last}`} viewBox="0 0 600 132" className="w-full h-28 rounded bg-[#070B12]">
+        <title>Daily marked equity</title>
+        <line x1="0" y1="120" x2="600" y2="120" stroke="#1F2D45" strokeWidth="1" />
+        <polyline points={line} fill="none" stroke="#06B6D4" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <div className="flex justify-between mono text-[10px] text-[#8A9BB5]"><span>{first} · {fmt(low, 2)}</span><span>{last} · {fmt(values[values.length - 1], 2)}</span></div>
+    </div>
+  );
+};
+
+const PortfolioBookTable: React.FC<{ books: Record<string, PortfolioBookMetrics> }> = ({ books }) => (
+  <div className="overflow-x-auto">
+    <table className="w-full text-left mono">
+      <thead className="text-[#8A9BB5]"><tr><th className="py-1">Book</th><th>Net</th><th>PF</th><th>Win %</th><th>Daily Sharpe</th><th>Max DD</th><th>Closed / Open</th><th>Expected / realized R</th><th>MAE</th><th>Costs C/S/Sl</th><th>Margin proxy</th></tr></thead>
+      <tbody className="divide-y divide-[#1F2D45]">
+        {Object.entries(books).map(([name, book]) => (
+          <tr key={name}>
+            <td className="py-1.5">{human(name)}</td><td>{fmt(book.net_money, 2)}</td>
+            <td>{fmt(book.profit_factor, 2)}</td><td>{fmt((book.win_rate ?? 0) * 100, 1)}%</td>
+            <td>{fmt(book.sharpe_ratio, 2)}</td><td>{fmt(book.max_drawdown_pct, 2)}%</td>
+            <td>{book.closed_trades} / {book.open_positions}</td>
+            <td>{fmt(book.expected_r)} / {fmt(book.realized_r)}R</td><td>{fmt(book.prediction_mae_r)}R</td>
+            <td>{fmt(book.transaction_costs?.commission, 2)} / {fmt(book.transaction_costs?.spread, 2)} / {fmt(book.transaction_costs?.slippage, 2)}</td>
+            <td>{fmt(book.max_margin_proxy_money, 2)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+);
+
+const DimensionTable: React.FC<{ rows?: DimensionMetrics[]; portfolio?: boolean }> = ({ rows = [], portfolio = false }) => (
+  rows.length ? (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left mono">
+        <thead className="text-[#8A9BB5]"><tr><th className="py-1">Symbol</th><th>Strategy</th><th>Regime</th><th>Exit</th><th>Samples</th>{portfolio ? <><th>Net</th><th>PF</th><th>Win %</th><th>Sharpe</th><th>Max DD</th><th>Costs C/S/Sl</th></> : <><th>Expected / realized R</th><th>MAE</th><th>RMSE / baseline</th></>}</tr></thead>
+        <tbody className="divide-y divide-[#1F2D45]">
+          {rows.map((row, index) => (
+            <tr key={`${row.symbol}-${row.strategy_id}-${row.regime}-${row.style}-${index}`}>
+              <td className="py-1.5">{row.symbol}</td><td>{human(row.strategy_id)}</td><td>{human(row.regime)}</td><td>{human(row.style)}</td>
+              <td>{(row.samples ?? row.total_trades ?? 0).toLocaleString()}</td>
+              {portfolio ? <>
+                <td>{fmt(row.net_money, 2)}</td><td>{fmt(row.profit_factor, 2)}</td><td>{fmt((row.win_rate ?? 0) * 100, 1)}%</td>
+                <td>{fmt(row.sharpe_ratio, 2)}</td><td>{fmt(row.max_drawdown_pct, 2)}%</td>
+                <td>{fmt(row.transaction_costs?.commission, 2)} / {fmt(row.transaction_costs?.spread, 2)} / {fmt(row.transaction_costs?.slippage, 2)}</td>
+              </> : <>
+                <td>{fmt(row.mean_predicted_r ?? row.expected_r)} / {fmt(row.mean_realized_r ?? row.realized_r)}R</td>
+                <td>{fmt(row.mae_r)}R</td><td>{fmt(row.rmse_r)} / {fmt(row.baseline_rmse_r)}R</td>
+              </>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  ) : <p className="text-[#8A9BB5]">No closed opportunities in this report.</p>
+);
 
 export const ResearchView: React.FC<Props> = ({ onToast }) => {
   const [status, setStatus] = useState<ResearchStatus | null>(null);
-  const [windowBars, setWindowBars] = useState<number>(20160);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [dryRun, setDryRun] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
@@ -115,8 +287,11 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
     try {
       const res = (await api.getResearch()) as ResearchStatus;
       setStatus(res);
-    } catch {
-      // ignore transient poll errors
+      setLoadError('');
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -130,7 +305,6 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
     setBusy(true);
     try {
       const res = await api.runResearch({
-        window_bars: windowBars,
         dry_run: dryRun,
         background: true,
       });
@@ -187,44 +361,45 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
   const coverage = status?.coverage ?? [];
   const totalBars = coverage.reduce((acc, r) => acc + r.bars, 0);
   const running = busy || Boolean(status?.running);
-  const phaseLabel = phaseLabels[status?.phase ?? ''] ?? 'Training & auditing...';
+  const rawPhase = status?.training_status?.phase || status?.phase || '';
+  const foldMatch = rawPhase.match(/^wfo_fold_(\d+)_training$/);
+  const phaseLabel = foldMatch
+    ? `Training walk-forward fold ${foldMatch[1]}...`
+    : phaseLabels[rawPhase] ?? (running ? 'Training & auditing...' : 'IDLE');
   const jobResult = status?.last_job;
   const activeJob = jobResult?.status === 'running' ? jobResult : null;
-  const displayedWindow = activeJob?.window_bars ?? windowBars;
   const displayedDryRun = activeJob?.dry_run ?? dryRun;
   const jobMessage = jobResult?.message ?? (jobResult?.status === 'completed'
     ? 'Training Ground audit complete'
     : null);
+  const trainStatus = status?.training_status;
+  const paired = status?.paired_experiences;
+  const foldProgress = trainStatus?.walk_forward_progress;
+  const lastEvolution = status?.last_shared_evolution;
+  const sourceComposition = trainStatus?.last_dataset_composition?.training_sources ?? {};
+  const symbolComposition = trainStatus?.last_dataset_composition?.training_symbols ?? {};
+  const showTime = (ms?: number | null) => ms ? new Date(ms).toLocaleString() : 'Unavailable';
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 audited-data-view">
+      {loading ? <p role="status">Loading historical coverage and training status...</p> : null}
+      {loadError ? <p role="alert" className="text-[#F59E0B]">Could not refresh training data: {loadError}. Retrying automatically.</p> : null}
       {/* Header & Training Controls */}
       <div className="cockpit-card rounded-lg p-3.5 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
               <FlaskConical className="w-4 h-4 text-[#06B6D4]" />
-              <h2 className="text-sm font-bold">Training Ground — Backtest Pre-Training &amp; Scientist OOS Audit</h2>
+            <h2 className="text-sm font-bold">Training Ground: Shared ML research</h2>
             </div>
             <p className="text-xs text-[#8A9BB5]">
-              Replay closed M1 bars and train paired Normal / Fixed Hit & Run expected returns.
-              Candidates that pass OOS and Monte Carlo advance to Shadow Arena for live validation before approval.
+              Train paired Normal / Fixed Hit &amp; Run net R outcomes with rolling walk-forward validation and an untouched final holdout.
+              Research cannot dispatch MT5 orders.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={displayedWindow}
-              onChange={(e) => setWindowBars(Number(e.target.value))}
-              disabled={running}
-              className="mono text-xs font-semibold px-2.5 py-1.5 rounded-md cockpit-sub border border-[#1F2D45] cursor-pointer focus:outline-none"
-              title="Maximum M1 bars per symbol used for training + purged OOS evaluation"
-            >
-              <option value={3000}>3,000 bars (~2d)</option>
-              <option value={10080}>10,080 bars (7d)</option>
-              <option value={20160}>20,160 bars (14d)</option>
-              <option value={40320}>40,320 bars (28d)</option>
-            </select>
+            <span className="mono text-[11px] text-[#8A9BB5] px-2">60d IS · 7d validation · 7d OOS · 7d step</span>
 
             <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md cockpit-sub text-xs cursor-pointer" title="Run the audit without staging a Challenger">
               <input
@@ -275,11 +450,11 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
             </div>
             <div className="flex items-center gap-3 mono text-[#8A9BB5]">
               <span>
-                Active ML:{' '}
-                <b className={status?.shared_champion?.trained ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
+                  Shared ML:{' '}
+                  <b className={status?.shared_champion?.trained ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
                   {status?.shared_champion?.trained
-                    ? `PREVIEW (n=${status.shared_champion.train_pairs} pairs)`
-                    : 'UNTRAINED'}
+                    ? `RESEARCH PREVIEW (n=${status.shared_champion.train_pairs} pairs)`
+                    : human(status?.shared_champion?.availability_reason || 'NO_APPROVED_SHARED_MODEL')}
                 </b>
               </span>
             </div>
@@ -294,21 +469,19 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
                   <th className="py-1.5 px-2">From (UTC)</th>
                   <th className="py-1.5 px-2">To (UTC)</th>
                   <th className="py-1.5 px-2 text-right">Span (Days)</th>
-                  <th className="py-1.5 px-2 w-44">
-                    {Math.max(1, Math.round(displayedWindow / 1440))}-Day Window Fill
-                  </th>
+                  <th className="py-1.5 px-2 w-44">60-Day In-Sample Span</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2D45]/70">
                 {coverage.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-4 text-center text-[#8A9BB5] font-sans">
-                      No M1 bars in local DB yet. Connect MT5 EA v2.21 (auto-backfills up to 20,160 bars/symbol) or click Import MT5 CSV.
+                      {loading ? 'Loading historical coverage...' : loadError ? 'Historical coverage is unavailable until the connection recovers.' : 'No M1 bars in local DB yet. Sync closed bars from the bridge or import M1 history exported from MT5.'}
                     </td>
                   </tr>
                 ) : (
                   coverage.map((row) => {
-                    const fillPct = Math.min(100, (row.bars / Math.max(displayedWindow, 1)) * 100);
+                    const fillPct = Math.min(100, (row.duration_days / 60) * 100);
                     const barColor =
                       fillPct >= 95
                         ? 'bg-[#10B981]'
@@ -345,6 +518,80 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
       {!running && jobMessage && (
         <p role="status" className="px-3 text-xs text-[#C4D2E8]">{jobMessage}</p>
       )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+          <h3 className="font-bold uppercase tracking-wider">Paper experience intake</h3>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mono">
+            <div className="cockpit-sub rounded p-2">Paper rows <b>{status?.experiences?.sources.find((item) => item.source === 'PAPER')?.total.toLocaleString() ?? 'N/A'}</b></div>
+            <div className="cockpit-sub rounded p-2">Style rows eligible <b>{paired?.eligible_style_rows.toLocaleString() ?? 'N/A'}</b></div>
+            <div className="cockpit-sub rounded p-2">Valid pairs <b>{paired?.valid_paired_experiences.toLocaleString() ?? 'N/A'}</b></div>
+            <div className="cockpit-sub rounded p-2">Incomplete <b>{paired?.incomplete_pairs.toLocaleString() ?? 'N/A'}</b></div>
+            <div className="cockpit-sub rounded p-2">Duplicates <b>{paired?.duplicate_pairs.toLocaleString() ?? 'N/A'}</b></div>
+            <div className="cockpit-sub rounded p-2">Features stored <b>{status?.experiences?.with_features.toLocaleString() ?? 'N/A'}</b></div>
+          </div>
+          <div>
+            <p className="text-[#8A9BB5]">Rejected experience rows</p>
+            <p className="mono">{paired && Object.keys(paired.rejected).length
+              ? Object.entries(paired.rejected).map(([reason, count]) => `${human(reason)} ${count}`).join(' · ')
+              : 'None recorded'}</p>
+          </div>
+          <p className="text-[#8A9BB5]">Current valid pair composition</p>
+          <p className="mono">{paired && Object.keys(paired.composition_by_source).length
+            ? Object.entries(paired.composition_by_source).map(([source, count]) => `${human(source)} ${count}`).join(' · ')
+            : 'No complete compatible Normal / Fixed Hit & Run pairs yet'}</p>
+          <p className="mono">{paired && Object.keys(paired.composition_by_symbol).length
+            ? Object.entries(paired.composition_by_symbol).map(([symbol, count]) => `${symbol} ${count}`).join(' · ')
+            : ''}</p>
+        </div>
+
+        <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+          <h3 className="font-bold uppercase tracking-wider">Training scheduler and walk-forward</h3>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
+            <dt className="text-[#8A9BB5]">Status</dt><dd>{human(trainStatus?.status || 'IDLE')}{trainStatus?.last_result?.research_status ? ` · ${human(trainStatus.last_result.research_status)}` : ''}</dd>
+            <dt className="text-[#8A9BB5]">Current phase</dt><dd>{phaseLabel}</dd>
+            <dt className="text-[#8A9BB5]">Fold progress</dt><dd>{foldProgress ? `${foldProgress.completed_folds}/${foldProgress.total_folds} completed · ${foldProgress.trained_folds ?? 0} fitted` : 'No walk-forward run yet'}</dd>
+            <dt className="text-[#8A9BB5]">Retrain cadence</dt><dd>{status?.training_configuration?.schedule_interval_minutes ?? 1440} minutes · {status?.training_configuration?.minimum_new_paired_experiences ?? 10} new valid pairs minimum</dd>
+            <dt className="text-[#8A9BB5]">Last successful training</dt><dd>{showTime(trainStatus?.last_successful_training_ms)}</dd>
+            <dt className="text-[#8A9BB5]">Next scheduled run</dt><dd>{showTime(trainStatus?.next_scheduled_training_ms)}</dd>
+            <dt className="text-[#8A9BB5]">Paper data watermark</dt><dd>{trainStatus?.dataset_watermark ? showTime(trainStatus.dataset_watermark * 1000) : 'Unavailable'}</dd>
+            <dt className="text-[#8A9BB5]">Last model fit</dt><dd className="mono break-all">{trainStatus?.last_trained_model_version || 'Unavailable'}</dd>
+          </dl>
+          {trainStatus?.last_error ? <p className="text-[#F59E0B]">Last error: {human(trainStatus.last_error)}</p> : null}
+          {lastEvolution?.walk_forward ? (
+            <p className="mono">Latest WFO: {human(lastEvolution.walk_forward.status)} · {lastEvolution.walk_forward.fold_count ?? 0} folds · {(lastEvolution.walk_forward.oos_predictions ?? 0).toLocaleString()} OOS predictions · {(lastEvolution.walk_forward.unique_oos_opportunities ?? 0).toLocaleString()} opportunities · Portfolio {human(lastEvolution.portfolio_status || 'NOT_RUN')}</p>
+          ) : null}
+        </div>
+
+        <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+          <h3 className="font-bold uppercase tracking-wider">Last dataset used by training</h3>
+          <p className="mono break-all">Dataset: {trainStatus?.last_dataset_id || 'No eligible training dataset recorded'}</p>
+          <p className="mono">Pairs in final fit: {trainStatus?.last_dataset_composition?.valid_pairs_in_final_fit ?? 'N/A'} · Paper pairs: {trainStatus?.last_dataset_composition?.paper_pairs_in_final_fit ?? 'N/A'} / {trainStatus?.last_dataset_composition?.paper_pairs_collected ?? 'N/A'} collected · Fit completed: {trainStatus?.last_dataset_composition?.model_fit_completed == null ? 'N/A' : trainStatus.last_dataset_composition.model_fit_completed ? 'yes' : 'no'}</p>
+          <p className="text-[#8A9BB5]">By source · configured weight</p>
+          <p className="mono">{Object.keys(sourceComposition).length
+            ? Object.entries(sourceComposition).map(([source, count]) => `${human(source)} ${count} · ${status?.training_configuration?.source_weights[source] ?? 'N/A'}`).join(' / ')
+            : 'No experience source was consumed yet'}</p>
+          <p className="text-[#8A9BB5]">By symbol</p>
+          <p className="mono">{Object.keys(symbolComposition).length
+            ? Object.entries(symbolComposition).map(([symbol, count]) => `${symbol} ${count}`).join(' · ')
+            : 'No symbol composition recorded'}</p>
+        </div>
+
+        <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+          <h3 className="font-bold uppercase tracking-wider">Champion and challenger</h3>
+          <div className="cockpit-sub rounded p-2 space-y-1">
+            <b>Champion · {status?.champion?.version_id || 'Unavailable'}</b>
+            <p className="mono">{human(status?.champion?.status || 'UNKNOWN')} · trades {status?.champion?.oos_metrics?.total_trades ?? 0} · net {fmt(status?.champion?.oos_metrics?.net_return_pct, 2)}% · PF {fmt(status?.champion?.oos_metrics?.profit_factor, 2)} · max DD {fmt(status?.champion?.oos_metrics?.max_drawdown_pct, 2)}%</p>
+          </div>
+          <div className="cockpit-sub rounded p-2 space-y-1">
+            <b>Challenger · {status?.challenger?.version_id || 'None staged'}</b>
+            <p className="mono">{status?.challenger
+              ? `${human(status.challenger.status)} · trades ${status.challenger.oos_metrics?.total_trades ?? 0} · net ${fmt(status.challenger.oos_metrics?.net_return_pct, 2)}% · PF ${fmt(status.challenger.oos_metrics?.profit_factor, 2)} · max DD ${fmt(status.challenger.oos_metrics?.max_drawdown_pct, 2)}% · Shadow ${status.challenger.shadow_trades} trades`
+              : 'No challenger staged'}</p>
+          </div>
+          {status?.challenger?.rejection_reason ? <p className="text-[#F59E0B]">{human(status.challenger.rejection_reason)}</p> : null}
+        </div>
+      </div>
 
       {/* Audit Results */}
       {!audit ? (
@@ -430,9 +677,63 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
             </div>
           )}
 
+          {audit.walk_forward && (
+            <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+              <h3 className="font-bold uppercase tracking-wider">Rolling Walk-Forward OOS</h3>
+              <p className="mono">{human(audit.walk_forward.status)} · {audit.walk_forward.fold_count ?? audit.walk_forward.folds?.length ?? 0} folds · eligible markets {(audit.walk_forward.eligible_symbols ?? []).join(', ') || 'None'}</p>
+              {Object.keys(audit.walk_forward.data_quality ?? {}).length > 0 && (
+                <p className="mono text-[#8A9BB5]">M1 data quality · {Object.entries(audit.walk_forward.data_quality ?? {}).map(([symbol, row]) => `${symbol}: duplicates ${row.duplicate_timestamps}, off-grid ${row.off_minute_grid}, gaps >1m ${row.gaps_over_60_seconds}, max gap ${row.max_gap_seconds}s`).join(' / ')}</p>
+              )}
+              {Object.keys(audit.walk_forward.excluded_symbols ?? {}).length > 0 && (
+                <p className="text-[#F59E0B]">Coverage or data quality excluded: {Object.entries(audit.walk_forward.excluded_symbols ?? {}).map(([symbol, item]) => `${symbol} · ${human(item.reason)} · ${item.bars.toLocaleString()} bars · dup ${item.duplicate_timestamps ?? 0} · off-grid ${item.off_minute_grid ?? 0} · gaps >1m ${item.gaps_over_60_seconds ?? 0} · max gap ${item.max_gap_seconds ?? 0}s`).join(' / ')}</p>
+              )}
+              {(audit.walk_forward.folds ?? []).length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left mono">
+                    <thead className="text-[#8A9BB5]"><tr><th className="py-1">Fold</th><th>Status</th><th>Train pairs</th><th>Validation pairs</th><th>OOS pairs</th></tr></thead>
+                    <tbody className="divide-y divide-[#1F2D45]">
+                      {(audit.walk_forward.folds ?? []).map((fold) => (
+                        <tr key={fold.fold}><td className="py-1.5">{fold.fold}</td><td>{human(fold.status)}</td><td>{fold.train_pairs.toLocaleString()}</td><td>{fold.validation_pairs.toLocaleString()}</td><td>{fold.oos_pairs.toLocaleString()}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <p className="text-[#8A9BB5]">No fold was eligible; no fold model was fitted.</p>}
+              {audit.walk_forward.combined_oos && (
+                <div className="cockpit-sub rounded p-2 space-y-1">
+                  <b>Chronological combined OOS · {audit.walk_forward.combined_oos.unique_opportunities.toLocaleString()} market opportunities · {audit.walk_forward.combined_oos.predictions.toLocaleString()} style predictions</b>
+                  {Object.entries(audit.walk_forward.combined_oos.by_style).map(([style, metrics]) => (
+                    <p key={style} className="mono">{human(style)} · MAE {fmt(metrics.mae_r)}R · RMSE {fmt(metrics.rmse_r)}R · baseline RMSE {fmt(metrics.baseline_rmse_r)}R · n={metrics.samples}</p>
+                  ))}
+                  <p className="mono">Policy · Normal {audit.walk_forward.combined_oos.policy.normal} · Fixed Hit &amp; Run {audit.walk_forward.combined_oos.policy.hitrun} · No Trade {audit.walk_forward.combined_oos.policy.no_trade} · mean net money / opportunity {fmt(audit.walk_forward.combined_oos.policy.mean_net_money_per_opportunity, 2)}</p>
+                  {Object.keys(audit.walk_forward.combined_oos.policy_by_symbol ?? {}).length > 0 && (
+                    <p className="mono">Policy by symbol · {Object.entries(audit.walk_forward.combined_oos.policy_by_symbol ?? {}).map(([symbol, row]) => `${symbol}: ${row.opportunities} opportunities · N/H/NT ${row.normal}/${row.hitrun}/${row.no_trade} · net ${fmt(row.net_money, 2)}`).join(' / ')}</p>
+                  )}
+                </div>
+              )}
+              {audit.walk_forward.combined_oos?.by_dimension && (
+                <div className="space-y-1">
+                  <b className="text-[#8A9BB5]">OOS prediction quality by symbol, strategy, regime, and exit style</b>
+                  <DimensionTable rows={audit.walk_forward.combined_oos.by_dimension} />
+                </div>
+              )}
+              {audit.walk_forward.portfolio && (
+                <>
+                  <p className="mono">WFO portfolio replay · {human(audit.walk_forward.portfolio.status)}</p>
+                  <PortfolioBookTable books={audit.walk_forward.portfolio.books} />
+                  <EquityCurve points={audit.walk_forward.portfolio.books.shared?.equity_curve} />
+                  <b className="text-[#8A9BB5]">Shared policy portfolio by symbol, strategy, regime, and exit style</b>
+                  <DimensionTable rows={audit.walk_forward.portfolio.books.shared?.by_dimension} portfolio />
+                  <p className="text-[#8A9BB5]">Sharpe uses annualized daily marked-equity returns with zero risk-free rate (√252). Group Sharpe uses daily realized net money over the same initial portfolio equity. Costs are modeled commission, spread, and round-trip slippage estimates.</p>
+                </>
+              )}
+              <p className="text-[#8A9BB5]">OOS folds are evaluated in chronological portfolio replay. The separate final holdout remains untouched for the Champion Gate.</p>
+            </div>
+          )}
+
           {audit.shared_return && (
             <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
-              <h3 className="font-bold uppercase tracking-wider">Shared Expected Return — research only</h3>
+              <h3 className="font-bold uppercase tracking-wider">Shared Expected Return: research only</h3>
               <p className="mono">{human(audit.shared_return.status)} · Train {audit.shared_return.train_pairs} · Validation {audit.shared_return.validation_pairs} · Final holdout {audit.shared_return.gate_pairs} pairs</p>
               {(['validation', 'gate'] as const).map((partition) => {
                 const stats = audit.shared_return?.[partition];
@@ -454,22 +755,16 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
 
           {audit.shared_return?.portfolio && (
             <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
-              <h3 className="font-bold uppercase tracking-wider">Portfolio replay — final holdout</h3>
+              <h3 className="font-bold uppercase tracking-wider">Portfolio replay: final holdout</h3>
               <p className="mono">{human(audit.shared_return.portfolio.status)} · Research only</p>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left mono">
-                  <thead className="text-[#8A9BB5]"><tr><th>Policy</th><th>Net</th><th>Max DD</th><th>Closed / Open</th><th>Margin proxy</th></tr></thead>
-                  <tbody>
-                    {Object.entries(audit.shared_return.portfolio.books).map(([name, b]) => (
-                      <tr key={name}><td className="py-1">{human(name)}</td><td>{fmt(b.net_money, 2)}</td><td>{fmt(b.max_drawdown_pct, 2)}%</td><td>{b.closed_trades} / {b.open_positions}</td><td>{fmt(b.max_margin_proxy_money, 2)}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {Object.entries(audit.shared_return.portfolio.checks).map(([name, ok]) => (
+              <PortfolioBookTable books={audit.shared_return.portfolio.books} />
+              <EquityCurve points={audit.shared_return.portfolio.books.shared?.equity_curve} />
+              <b className="text-[#8A9BB5]">Shared policy final holdout by symbol, strategy, regime, and exit style</b>
+              <DimensionTable rows={audit.shared_return.portfolio.books.shared?.by_dimension} portfolio />
+              {Object.entries(audit.shared_return.portfolio.checks ?? {}).map(([name, ok]) => (
                 <p key={name} className={ok ? 'text-[#6EE7B7]' : 'text-[#F59E0B]'}>{human(name)}: {ok ? 'PASS' : 'FAIL'}</p>
               ))}
-              <p className="text-[#8A9BB5]">Hypothetical margin proxy, not actual MT5 margin. No execution authority.</p>
+              <p className="text-[#8A9BB5]">Hypothetical margin proxy, not actual MT5 margin. No execution authority. Sharpe uses annualized daily marked-equity returns with zero risk-free rate (√252); costs are modeled commission, spread, and round-trip slippage estimates.</p>
               <p className="mono text-[10px] text-[#8A9BB5] break-all">{audit.shared_return.portfolio.report_id}</p>
             </div>
           )}

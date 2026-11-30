@@ -240,7 +240,7 @@ export default function App() {
       {/* MAIN WORKSPACE */}
       <div className="flex-1 flex flex-col lg:flex-row">
         {/* Left Icon Rail */}
-        <aside className="lg:w-52 bg-[#0A101B] border-b lg:border-b-0 lg:border-r border-[#1F2D45] p-2 flex lg:flex-col gap-1 overflow-x-auto shrink-0">
+        <aside className="lg:w-52 bg-[#0A101B] border-b lg:border-b-0 lg:border-r border-[#1F2D45] p-2 flex flex-wrap lg:flex-nowrap lg:flex-col gap-1 shrink-0" aria-label="Dashboard navigation">
           {[
             { id: 'cockpit' as TabId, label: 'Execution Cockpit', icon: LayoutGrid },
             { id: 'brain' as TabId, label: 'AI Brain & Regimes', icon: Cpu },

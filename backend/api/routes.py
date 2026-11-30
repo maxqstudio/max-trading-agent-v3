@@ -114,6 +114,10 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
             "symbol": sym,
             "shared_model": orchestrator.shared_model_status(),
             "shared_preview": orchestrator.shared_preview_view(sym),
+            "market_state": orchestrator.brain_market_state.get(sym, {}),
+            "filters": orchestrator.filters_view().get("markets", {}).get(sym, {}),
+            "decision_funnel": orchestrator.rejection_funnel.view(symbol=sym),
+            "training_status": orchestrator.training_status_view(),
             "bars": [b.model_dump() for b in list(orchestrator.bars.get(sym, ()))[-32:]],
         }
 

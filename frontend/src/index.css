@@ -47,6 +47,32 @@ body {
   animation: pulseRing 1.4s ease-in-out infinite;
 }
 
+.audited-data-view button,
+.audited-data-view select,
+.audited-data-view label {
+  min-height: 44px;
+}
+
+.audited-data-view label {
+  display: inline-flex;
+  align-items: center;
+}
+
+.audited-data-view :is(button, select, input, label) {
+  cursor: pointer;
+}
+
+.audited-data-view :is(button, select, input):disabled {
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .live-pulse {
+    animation: none !important;
+  }
+}
+
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #1f2d45; border-radius: 999px; }
