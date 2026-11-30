@@ -1,13 +1,54 @@
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-*.egg-info/
+# Secrets & local env
+config/local.yaml
+*.local.yaml
+*.local.json
 .env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+secrets/
+credentials*.json
+# Compiled EA may embed your bridge token
+*.ex5
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Runtime data, databases & trained model binaries
+data/
 *.db
-*.db-*
-*.sqlite*
-*.pkl
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.npz
 *.joblib
-/data/
-/artifacts/
+*.pkl
+logs/
+*.log
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

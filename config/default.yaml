@@ -1,0 +1,188 @@
+app:
+  name: "Max Trading Agent v2"
+  version: "v2.2"
+  # SHADOW_ONLY = paper trading (default, nothing is sent to MT5)
+  # MT5_DEMO = orders on a DEMO account only | MT5_LIVE = real money, also needs ALLOW_LIVE_TRADING=true in .env
+  trading_mode: "SHADOW_ONLY" # SIMULATOR | SHADOW_ONLY | MT5_DEMO | MT5_LIVE
+  kill_switch_path: "data/kill_switch.json"
+  auto_promote_challenger: false
+  database_path: "data/max_agent.db"
+  snapshots_dir: "data/snapshots"
+  host: "127.0.0.1"
+  port: 8765
+
+instruments:
+  symbols:
+    - "XAUUSD"
+    - "EURUSD"
+    - "GBPUSD"
+    - "USDJPY"
+  symbol_suffix: ""
+  primary_timeframe: "M1"
+  confirm_timeframe: "M5"
+  order_ttl_ms: 1500
+  magic_number: 202602
+
+risk:
+  risk_per_trade_pct: 0.50
+  min_risk_pct: 0.20
+  max_risk_pct: 1.00
+  half_kelly_enabled: true
+  max_daily_drawdown_pct: 3.00
+  max_concurrent_positions: 3
+  max_usd_correlated_positions: 2
+  max_spread_atr_ratio: 0.30
+  max_cost_to_risk_ratio: 0.18
+  consecutive_loss_limit: 3
+  consecutive_loss_cooldown_min: 15
+  min_rr_ratio: 1.25
+
+shields:
+  rollover_blackout_enabled: true
+  rollover_start_utc: "21:50"
+  rollover_end_utc: "23:10"
+  news_blackout_enabled: true
+  news_file: "config/news_blackout.json"
+  news_buffer_minutes: 15
+  spread_anomaly_multiplier: 2.5
+  shock_bar_atr_multiplier: 3.0
+  shock_cooldown_minutes: 10
+  friday_flatten_enabled: true
+  friday_flatten_utc: "20:45"
+  preferred_sessions_only: false # If true, restricts aggressive entries to London/NY windows
+
+ai:
+  dl_seq_len: 32
+  dl_min_train_samples: 120
+  dl_epochs: 18
+  dl_lr: 0.008
+  ml_min_probability: 0.52
+  ml_min_train_samples: 80
+  bandit_forgetting_factor: 0.985
+  rl_exit_enabled: false  # legacy offline research only; live profit lock is independent
+  rl_exit_be_trigger_r: 0.80
+  rl_exit_trail_trigger_r: 1.25
+  rl_exit_partial_trigger_r: 1.50
+
+strategies:
+  liquidity_sweep:
+    enabled: true
+    lookback_bars: 16
+    min_wick_ratio: 0.55
+    sl_atr_mult: 1.45
+    tp_atr_mult: 2.20
+  micro_breakout:
+    enabled: true
+    squeeze_window: 14
+    breakout_window: 10
+    min_body_atr: 0.45
+    sl_atr_mult: 1.35
+    tp_atr_mult: 2.40
+  ema_vwap_pullback:
+    enabled: true
+    fast_ema: 9
+    slow_ema: 21
+    min_adx: 20.0
+    rsi_low: 38.0
+    rsi_high: 62.0
+    sl_atr_mult: 1.30
+    tp_atr_mult: 2.10
+  tick_imbalance:
+    enabled: true
+    consecutive_bars: 3
+    min_momentum_atr: 0.55
+    sl_atr_mult: 1.25
+    tp_atr_mult: 2.00
+  # Engulfing, break of the nearest swing level, Fibonacci retest (leg drawn to the breaking
+  # candle's close), targets at leg extensions 1.618 / 2.618 / 4.236.
+  structure_shift:
+    enabled: true
+    swing_bars: 3            # swing = higher/lower than this many candles on each side
+    setup_window: 60         # how far back (M1 candles) to look for the engulfing candle
+    max_break_bars: 15       # the level must break within this many candles of the engulfing
+    max_retest_bars: 25      # the retest entry must come within this many candles of the break
+    min_engulf_body_atr: 0.5
+    min_leg_atr: 1.5         # leg from the low/high of the move to the breaking close, in ATR
+    retest_min: 0.382        # pullback must reach at least this retracement (38.2%)
+    invalid_level: 0.786     # a pullback beyond 78.6% cancels the setup
+    sl_buffer_atr: 0.2       # SL beyond the retest extreme
+    max_sl_atr: 3.0          # skip if the stop would be wider than this
+    target_stage: 2          # final TP: 1 = 1.618, 2 = 2.618, 3 = 4.236 (earlier ones step the stop)
+  # Counter trend: through yesterday's low/high and back, Stochastic 14,3,3 out of 20/80,
+  # close beyond the 3-period SMA shifted 3.
+  day_range_reversal:
+    enabled: true
+    sweep_bars: 30           # the poke through yesterday's level must be within this many M1 candles
+    stoch_low: 20.0
+    stoch_high: 80.0
+    sma_period: 3
+    sma_shift: 3
+    sl_buffer_atr: 0.2
+    max_sl_atr: 3.0
+    tp_rr: 1.5
+  # Counter trend: close outside Bollinger (20, 2) then back inside, Stochastic turning from
+  # 20/80, only when the H1 direction is not against it.
+  band_reversion:
+    enabled: true
+    outside_bars: 3
+    stoch_low: 20.0
+    stoch_high: 80.0
+    sl_buffer_atr: 0.3
+    max_sl_atr: 3.0
+    trend_filter: not_against  # or "with": the H1 direction must agree
+    target: opposite           # or "middle"
+
+evolution:
+  schedule_interval_minutes: 1440
+  train_window_bars: 20160
+  recency_half_life_days: 5.0
+  dl_min_oos_gain: 0.005
+  ml_min_oos_gain: 0.005
+  min_bars_for_wfo: 220
+  oos_min_trades: 20
+  oos_min_profit_factor: 1.20
+  oos_max_drawdown_pct: 3.00
+  monte_carlo_iterations: 1000
+  monte_carlo_p95_max_dd_pct: 4.50
+  shadow_min_trades: 15
+  rollback_live_dd_pct: 1.50
+  rollback_min_trades: 8
+  wfo_trials: 12
+
+exits:
+  be_at_r: 0.85
+  be_offset_r: 0.08
+  trail_start_r: 1.25
+  trail_dist_r: 0.55
+  adaptive: true
+  adaptive_min_samples: 20
+
+filters:
+  htf_mode: "auto"
+  htf_timeframe: "BOTH"
+  trend_strategies_require_htf: false
+  block_breakout_in_ranging: false
+  session_mode: "auto"
+  blocked_sessions: ["asia", "late"]
+  ichimoku_mode: "auto"
+  ichimoku_threshold: 3
+  min_samples: 30
+
+# AI Supervisor veto layer (needs an LLM provider in .env; without one it is simply off)
+supervisor:
+  enabled: false
+  mode: "periodic"          # periodic = 0ms desk brief every N min (no M1 stale drift) | hybrid | per_trade
+  brief_interval_min: 15
+  timeout_s: 6.0            # M1 scalping: answer must come back fast
+  use_fast_model: true      # Uses the active provider's fast model
+  effort: "low"
+  on_unavailable: "block"   # block = skip trade if LLM slow/down/over budget | allow = trade without veto
+  max_calls_per_hour: 120
+  daily_budget_usd: 5.0
+  max_price_drift_atr: 0.25 # skip if price moved this far against the entry while waiting
+  review_in_shadow: true    # review paper trades too, to judge the supervisor before live
+
+# Baseline trust assumptions; validate using comparable later evaluation periods.
+experiences:
+  source_weights: {LIVE: 1.00, PAPER: 0.85, SHADOW: 0.85, BACKTEST: 0.30}
+  virtual_to_broker_weight_cap: 1.0
