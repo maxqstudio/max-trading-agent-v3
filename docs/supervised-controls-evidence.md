@@ -364,3 +364,17 @@ No test framework or runtime dependency was added. Existing canvas engine is ret
 Validation: full Python suite **408 passed in 50.97s**; focused manual/training/CLI
 tests **34 passed**; frontend regressions **3 passed**; production build passed
 (1,601 modules); whitespace check passed. Final-head GitHub checks remain pending.
+
+## CI entrypoint parity repair
+
+GitHub Actions at `aeacc48` passed secret-scan and frontend tests/build, but Python
+collection failed because the console `pytest` entrypoint could not import the
+repository's un-packaged `scripts` namespace. The previously used local
+`python -m pytest` entrypoint includes the working directory automatically.
+The failure was reproduced locally with `pytest.exe` on the probe test.
+
+Pytest configuration now explicitly includes the repository root in `pythonpath`,
+so both supported invocations resolve the same sources. No test was skipped or
+weakened. The formerly failing probe plus bridge/manual suites passed via the
+console entrypoint: **30 passed**. Full console-entrypoint regression and new-head
+CI are being rerun; `aeacc48` must not be described as all-green CI.
