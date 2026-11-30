@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.config import save_local_config
 from backend.engine.orchestrator import TradingOrchestrator
@@ -14,17 +14,12 @@ from backend.engine.orchestrator import TradingOrchestrator
 
 
 class ExitSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     be_at_r: float | None = Field(default=None, ge=0.1, le=3.0)
     trail_start_r: float | None = Field(default=None, ge=0.2, le=5.0)
     trail_dist_r: float | None = Field(default=None, ge=0.05, le=3.0)
-    hit_min_net_profit: float | None = Field(default=None, ge=0.0, le=100.0)
-    hit_min_cost_multiple: float | None = Field(default=None, ge=0.0, le=10.0)
-    hit_own_stop: bool | None = None
-    hit_max_loss_mult: float | None = Field(default=None, ge=1.0, le=20.0)
-    hit_sl_atr_mult: float | None = Field(default=None, ge=0.2, le=5.0)
-    hit_sl_min_spread_mult: float | None = Field(default=None, ge=0.0, le=20.0)
-    hit_time_stop_bars: int | None = Field(default=None, ge=0, le=120)
-    hit_adaptive: bool | None = None
+    hit_fixed_sl_money: float | None = Field(default=None, gt=0.0, le=100.0)
+    hit_fixed_tp_money: float | None = Field(default=None, gt=0.0, le=100.0)
     adaptive: bool | None = None
 
 

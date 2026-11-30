@@ -79,8 +79,8 @@ def test_two_books_same_setup_different_exits(tmp_path: Path):
 
     normal, hitrun, snap = asyncio.run(run())
     # Hit & Run took the first net profit; its P&L is after commission
-    assert len(hitrun) == 1 and hitrun[0].exit_reason == "TAKE" and hitrun[0].pnl_money > 0
-    assert hitrun[0].exit_price == 2653.0
+    assert len(hitrun) == 1 and hitrun[0].exit_reason == "TP" and hitrun[0].pnl_money > 0
+    assert hitrun[0].exit_price == hitrun[0].tp_price
     # Normal is still open, but its stop is at breakeven or better now (no full -1R anymore)
     assert normal == []
     pos = snap["books"]["normal"]["positions"][0]

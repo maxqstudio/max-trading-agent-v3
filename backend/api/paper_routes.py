@@ -94,11 +94,10 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
             "ai_cost_today_usd": ai_cost,
             "note": "Full 2x2 matrix: Normal & Hit & Run trade only setups approved by deterministic filters; Raw (Normal) & Raw (Hit & Run) open every risk-approved setup.",
             "learning": {
-                "adaptive": orch.config.exits.adaptive,
+                "adaptive": False,  # old selector is comparison-only, not an MT5 decision
                 "min_samples": orch.exit_selector.min_samples,
                 "groups": orch.exit_selector.table(),
             },
-            "hitrun_learning": orch.hitrun_learning(),
             "settings": {"exits": orch.config.exits.model_dump(), "hit_run": orch.config.paper.hit_run.model_dump()},
         }
 

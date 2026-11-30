@@ -296,3 +296,64 @@ class HitRunTuner:
                 self.stats[k] = {a: _Stat(int(v[0]), float(v[1]), float(v[2]), int(v[3])) for a, v in g.items()}
             except (TypeError, ValueError, IndexError):
                 continue
+
+
+# V3 fixed policy; the legacy research functions above are not used in active runtime.
+@dataclass(frozen=True)
+class FixedHitRunPlan:
+    entry: float
+    sl: float
+    tp: float
+    volume: float
+    risk_dist: float
+    estimated_loss: float
+
+
+def plan_fixed_bracket(*, side: Side, bid: float, ask: float, spec: SymbolSpec,
+                       sl_money: float, tp_money: float, commission_per_lot: float,
+                       slippage_points: float, authorized_risk_money: float,
+                       max_cost_to_risk_ratio: float, paper: bool = False) -> FixedHitRunPlan | None:
+    """Minimum broker lot, immutable gross-money brackets, conservative tick-grid rounding.
+    Commission and adverse slippage are reserved separately; actual gap losses are not bounded.
+    """
+    from decimal import ROUND_CEILING
+    vals = (bid, ask, spec.tick_size, spec.tick_value, spec.volume_min, spec.volume_step,
+            spec.volume_max, spec.point, sl_money, tp_money, authorized_risk_money,
+            commission_per_lot, slippage_points, max_cost_to_risk_ratio)
+    if not all(math.isfinite(v) for v in vals) or min(vals[:11]) <= 0 or min(vals[11:]) < 0:
+        return None
+    if bid > ask or spec.volume_min > spec.volume_max or min(spec.stops_level, spec.freeze_level) < 0:
+        return None
+    d = lambda x: Decimal(str(x))
+    tick, vol = d(spec.tick_size), d(spec.volume_min)
+    if vol % d(spec.volume_step) != 0:
+        return None
+    bid_d, ask_d = d(bid), d(ask)
+    slip = d(slippage_points) * d(spec.point)
+    sign = 1 if side == Side.BUY else -1
+    entry = ask_d if sign == 1 else bid_d
+    if paper:
+        entry += sign * slip
+    rounding = ROUND_CEILING if sign == 1 else ROUND_FLOOR
+    entry = (entry / tick).to_integral_value(rounding=rounding) * tick
+    money_per_tick = d(spec.tick_value) * vol
+    sl_ticks = (d(sl_money) / money_per_tick).to_integral_value(rounding=ROUND_FLOOR)
+    tp_ticks = (d(tp_money) / money_per_tick).to_integral_value(rounding=ROUND_CEILING)
+    if sl_ticks < 1 or tp_ticks < 1:
+        return None
+    sl, tp = entry - sign * sl_ticks * tick, entry + sign * tp_ticks * tick
+    closing_quote = bid_d if sign == 1 else ask_d
+    minimum = max(d(max(spec.stops_level, spec.freeze_level)) * d(spec.point), tick)
+    if min(sl, tp) <= 0 or sign * (closing_quote - sl) < minimum or sign * (tp - closing_quote) < minimum:
+        return None
+    if d(round(float(sl), spec.digits)) != sl or d(round(float(tp), spec.digits)) != tp:
+        return None
+    commission = d(commission_per_lot) * vol
+    friction = (ask_d - bid_d + 2 * slip) / tick * money_per_tick + commission
+    gross_risk = sl_ticks * money_per_tick
+    loss = gross_risk + commission + (2 if not paper else 1) * slip / tick * money_per_tick
+    if loss > d(authorized_risk_money) or tp_ticks * money_per_tick <= commission + 2 * slip / tick * money_per_tick:
+        return None
+    if max_cost_to_risk_ratio > 0 and friction / gross_risk > d(max_cost_to_risk_ratio):
+        return None
+    return FixedHitRunPlan(float(entry), float(sl), float(tp), float(vol), float(sl_ticks * tick), float(loss))

@@ -93,7 +93,7 @@ def tk(bid):
     return TickSnapshot(symbol="XAUUSD", bid=bid, ask=bid + 0.1, spread_points=10, timestamp_ms=utc_now_ms())
 
 
-def test_paper_hitrun_book_uses_its_own_stop_and_time_stop(tmp_path: Path):
+def test_paper_hitrun_book_uses_fixed_brackets_and_no_time_stop(tmp_path: Path):
     orch, db = _orch(tmp_path)
 
     async def run():
@@ -109,18 +109,21 @@ def test_paper_hitrun_book_uses_its_own_stop_and_time_stop(tmp_path: Path):
             )
             hr = orch.paper_books["hitrun"].positions["XAUUSD"]
             nm = orch.paper_books["normal"].positions["XAUUSD"]
-            assert hr.sl > nm.sl and hr.volume < nm.volume and hr.time_stop_bars == 4
-            assert len(orch.hitrun_tuner.ghosts["XAUUSD"]) == len(orch.hitrun_tuner.arms(orch._hitrun_default_arm()))
-            now = hr.open_time + 5 * 60  # 5 bars later, still slightly under water
+            assert hr.sl > nm.sl and hr.volume == orch.specs["XAUUSD"].volume_min
+            assert hr.time_stop_bars == 0 and not hasattr(orch, "hitrun_tuner")
+            original = (hr.sl, hr.tp)
+            now = hr.open_time + 300 * 60
+            # Even after the old time stop and global paper expiry, fixed mode holds.
             await orch._update_paper_positions_on_tick(tk(2649.9), now)
-            return await db.list_trades(version_id=HITRUN_VERSION), orch.paper_books["normal"].positions
+            assert (hr.sl, hr.tp) == original and "XAUUSD" in orch.paper_books["hitrun"].positions
+            await orch._update_paper_positions_on_tick(tk(hr.sl - .1), now + 1)
+            return await db.list_trades(version_id=HITRUN_VERSION)
         finally:
             await db.close()
 
-    hitrun, normal_open = asyncio.run(run())
-    assert len(hitrun) == 1 and hitrun[0].exit_reason == "TIME_STOP"
-    assert -4.0 <= hitrun[0].pnl_money < 0  # small loss, not Normal's full stop
-    assert "XAUUSD" in normal_open  # Normal has no time stop
+    hitrun = asyncio.run(run())
+    assert len(hitrun) == 1 and hitrun[0].exit_reason == "SL"
+    assert hitrun[0].pnl_money < 0
 
 
 def test_mt5_entry_with_hitrun_style_sends_own_sl_and_lot(tmp_path: Path):
@@ -146,5 +149,41 @@ def test_mt5_entry_with_hitrun_style_sends_own_sl_and_lot(tmp_path: Path):
     recs = asyncio.run(run())
     assert len(recs) == 1
     rec = recs[0]
-    assert rec.exit_style == "hitrun" and rec.time_stop_bars == 4
-    assert rec.command.volume == 0.03 and rec.command.sl > 2645.0
+    assert rec.exit_style == "hitrun" and rec.time_stop_bars == 0
+    assert rec.command.volume == XAU.volume_min and rec.command.sl == 2648.1
+    assert rec.command.tp == 2651.1
+
+
+def test_fixed_bracket_grid_cost_and_risk_guards():
+    from backend.engine.hitrun_stop import plan_fixed_bracket
+
+    args = dict(side=Side.BUY, bid=2650.0, ask=2650.1, spec=XAU,
+                sl_money=2.0, tp_money=1.0, commission_per_lot=7.0,
+                slippage_points=0.0, authorized_risk_money=3.0,
+                max_cost_to_risk_ratio=.18)
+    buy = plan_fixed_bracket(**args)
+    sell = plan_fixed_bracket(**{**args, "side": Side.SELL})
+    assert (buy.volume, buy.sl, buy.tp) == (.01, 2648.1, 2651.1)
+    assert (sell.volume, sell.sl, sell.tp) == (.01, 2652.0, 2649.0)
+    assert buy.estimated_loss == 2.07
+    assert plan_fixed_bracket(**{**args, "authorized_risk_money": 2.0}) is None
+    assert plan_fixed_bracket(**{**args, "ask": 2650.5}) is None
+    assert plan_fixed_bracket(**{**args, "spec": XAU.model_copy(update={"stops_level": 500})}) is None
+    assert plan_fixed_bracket(**{**args, "sl_money": float("nan")}) is None
+
+
+def test_fixed_live_position_never_requests_profit_lock_or_time_stop(tmp_path: Path):
+    from backend.core.models import LivePosition
+
+    orch, db = _orch(tmp_path)
+    pos = LivePosition(ticket=123, symbol="XAUUSD", side=Side.BUY, volume=.01,
+                       open_price=2650.1, current_price=2650.9, sl=2648.1,
+                       tp=2651.1, profit=.8, open_time=1000)
+    orch.open_positions, _ = orch.order_sm.reconcile_positions([pos], orch.specs, "test", 2000)
+    meta = orch.order_sm.active_positions[123]
+    meta.exit_style = "hitrun"
+    meta.mfe_r = 2.0
+    meta.bars_held = 1000
+    asyncio.run(orch._manage_open_positions_deterministic(utc_now_ms()))
+    assert not orch.order_sm._queue
+    assert (pos.sl, pos.tp) == (2648.1, 2651.1)

@@ -144,6 +144,8 @@ class HitRunConfig(BaseModel):
 
     # Close as soon as the net profit (after spread, commission, swap) is at least this much
     # money per trade. $1 also leaves room for slippage on the close.
+    fixed_sl_money: float = Field(default=2.0, gt=0, allow_inf_nan=False)
+    fixed_tp_money: float = Field(default=1.0, gt=0, allow_inf_nan=False)
     min_net_profit: float = 1.0
     min_cost_multiple: float = 2.0  # floor: net profit must also be >= 2.0x (commission + spread)
     # Its own stop loss, tighter than Normal's (see backend/engine/hitrun_stop.py).

@@ -41,12 +41,6 @@ interface Compare {
   ai_cost_today_usd: number;
   note: string;
   learning: { adaptive: boolean; min_samples: number; groups: Group[] };
-  hitrun_learning?: {
-    adaptive: boolean;
-    min_samples: number;
-    default: string;
-    groups: { key: string; trades: number; best: string; best_avg: number; best_wr: number; default_avg: number | null; using: string | null }[];
-  };
 }
 
 const COLOR: Record<string, string> = {
@@ -83,20 +77,9 @@ export const PaperCompare: React.FC = () => {
     return () => window.clearInterval(id);
   }, []);
 
-  const toggleAdaptive = async () => {
-    if (!data) return;
-    setBusy(true);
-    try {
-      await api.saveExits({ adaptive: !data.learning.adaptive });
-      await load();
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const resetPaperBooks = async () => {
     const ok = window.confirm(
-      'Reset all Paper & Shadow books to $10,000, clear old virtual paper trades, and reset Bandit / RL / Filter learners?\n\nReal MT5 trades and M1 market bars will be kept.',
+      'Reset all Paper & Shadow books to $10,000, clear old virtual paper trades, and reset comparison and filter statistics?\n\nReal MT5 trades and M1 market bars will be kept.',
     );
     if (!ok) return;
     setBusy(true);
@@ -162,7 +145,7 @@ export const PaperCompare: React.FC = () => {
           </thead>
           <tbody className="divide-y divide-[#1F2D45] mono">
             {[
-              { title: 'Paper · AI Supervised & Filtered', items: (data?.rows ?? []).filter((r) => r.book === 'normal' || r.book === 'hitrun') },
+              { title: 'Paper · Filtered', items: (data?.rows ?? []).filter((r) => r.book === 'normal' || r.book === 'hitrun') },
               { title: 'Paper · Raw (Raw Market Baseline)', items: (data?.rows ?? []).filter((r) => r.book === 'raw' || r.book === 'raw_hitrun') },
               { title: 'Evolution · Challenger Arena', items: data?.challengers ?? [] },
               { title: 'Broker Account', items: (data?.rows ?? []).filter((r) => r.book === 'mt5') },
@@ -216,23 +199,11 @@ export const PaperCompare: React.FC = () => {
       <div className="px-3 py-2 border-t border-[#1F2D45] text-xs space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-bold flex items-center gap-1.5">
-            <Brain className="w-3.5 h-3.5 text-[#8B5CF6]" /> Exit style learning per market &amp; regime
+            <Brain className="w-3.5 h-3.5 text-[#8B5CF6]" /> Exit style comparison per market &amp; regime
           </span>
-          <button
-            disabled={!data || busy}
-            onClick={toggleAdaptive}
-            title="When on, MT5 positions use the winning exit style for that market and regime. When off, MT5 always uses Normal."
-            className={`px-2 py-0.5 rounded border font-bold cursor-pointer disabled:opacity-50 ${
-              data?.learning.adaptive ? 'border-[#10B981]/50 text-[#10B981] bg-[#10B981]/10' : 'border-[#1F2D45] text-[#8A9BB5]'
-            }`}
-          >
-            Apply to MT5: {data?.learning.adaptive ? 'ON' : 'OFF'}
-          </button>
         </div>
         <p className="text-[#8A9BB5]">
-          Hit &amp; Run closes as soon as the trade is in net profit (after spread, commission and swap), with its own tighter SL as the loss
-          limit. Both books open the same setups, so every closed trade is a direct comparison. MT5 switches to the winner only after each
-          style has at least {data?.learning.min_samples ?? 20} trades in that group and Hit &amp; Run is clearly better. Until then MT5 uses Normal.
+          Fixed Hit &amp; Run uses the broker minimum lot and immutable SL/TP. The table compares outcomes; it does not select MT5 orders. Shared ML selection is not active yet.
         </p>
         {groups.length ? (
           <div className="overflow-x-auto">
@@ -242,7 +213,7 @@ export const PaperCompare: React.FC = () => {
                   <th className="py-1 px-2">Market · regime</th>
                   <th className="py-1 px-2 text-right">Normal (n · avg R · WR)</th>
                   <th className="py-1 px-2 text-right">Hit &amp; Run (n · avg R · WR)</th>
-                  <th className="py-1 px-2 text-right">Pick</th>
+                  <th className="py-1 px-2 text-right">Historical comparison</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2D45] mono">
@@ -268,50 +239,6 @@ export const PaperCompare: React.FC = () => {
         )}
       </div>
 
-      {data?.hitrun_learning ? (
-        <div className="px-3 py-2 border-t border-[#1F2D45] text-xs space-y-2">
-          <div className="font-bold flex items-center gap-1.5">
-            <Brain className="w-3.5 h-3.5 text-[#EC4899]" /> Hit &amp; Run stop learning
-          </div>
-          <p className="text-[#8A9BB5]">
-            Every setup in the Raw book is followed by ghost trades with different stop distances and time stops, all with the same
-            money cap. Default: {data.hitrun_learning.default}. A different setting is used only after {data.hitrun_learning.min_samples}{' '}
-            ghost trades each and a clear edge{data.hitrun_learning.adaptive ? '' : ' (learning is off in Setup)'}.
-          </p>
-          {data.hitrun_learning.groups.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[#1F2D45] text-[#8A9BB5]">
-                    <th className="py-1 px-2">Market · regime</th>
-                    <th className="py-1 px-2 text-right">Ghost trades</th>
-                    <th className="py-1 px-2">Best so far</th>
-                    <th className="py-1 px-2 text-right">Best $/trade · WR</th>
-                    <th className="py-1 px-2 text-right">Default $/trade</th>
-                    <th className="py-1 px-2 text-right">In use</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1F2D45] mono">
-                  {data.hitrun_learning.groups.map((g) => (
-                    <tr key={g.key}>
-                      <td className="py-1 px-2 font-bold">{groupLabel(g.key)}</td>
-                      <td className="py-1 px-2 text-right">{g.trades}</td>
-                      <td className="py-1 px-2 font-sans">{g.best}</td>
-                      <td className="py-1 px-2 text-right">
-                        {money(g.best_avg)} · {g.best_wr.toFixed(0)}%
-                      </td>
-                      <td className="py-1 px-2 text-right">{g.default_avg == null ? '—' : money(g.default_avg)}</td>
-                      <td className="py-1 px-2 text-right font-sans">{g.using ?? '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="text-[#8A9BB5]">No ghost trades finished yet.</p>
-          )}
-        </div>
-      ) : null}
     </div>
   );
 };
