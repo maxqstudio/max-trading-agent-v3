@@ -1530,6 +1530,18 @@ class TradingOrchestrator:
                        if b.timestamp + 60 - self.server_offset_sec <= now_sec]
         assessment = classify_regime(closed_bars) if closed_bars else None
         indicators = asdict(assessment.indicators) if assessment else None
+        close_structure = (structure_context(closed_bars, ichimoku.htf_score(closed_bars, 15),
+                                            prev_day_range(closed_bars)) if len(closed_bars) >= 40 else None)
+        close_features = None
+        if assessment and assessment.indicators.atr14 > 0 and len(closed_bars) >= 6:
+            indicator = assessment.indicators
+            close_features = {
+                "atr_close": indicator.atr14 / closed_bars[-1].close,
+                "adx14": indicator.adx14,
+                "momentum_5_atr": (closed_bars[-1].close - closed_bars[-6].close) / indicator.atr14,
+                "trend_ema9_21_atr": (indicator.ema9 - indicator.ema21) / indicator.atr14,
+                "executable_spread_atr": (tk.ask - tk.bid) / indicator.atr14,
+            }
         snapshot = {
             "schema": "human_exit_snapshot_v1", "position_id": self._paper_position_id(name, p),
             "opportunity_id": entry.get("opportunity_id") or opportunity_id(p.symbol, p.strategy_id, p.side.value,
@@ -1544,7 +1556,11 @@ class TradingOrchestrator:
             "entry_regime": p.regime.value, "exit_regime": assessment.regime.value if assessment else None,
             "close_indicators": indicators, "close_indicators_status": "AVAILABLE" if indicators else "INSUFFICIENT_BARS",
             "last_closed_bar_utc": closed_bars[-1].timestamp + 60 - self.server_offset_sec if closed_bars else None,
-            "market_structure": deepcopy(self.brain_market_state.get(p.symbol, {})),
+            "market_structure": close_structure,
+            "market_structure_status": "AVAILABLE" if close_structure is not None else "INSUFFICIENT_BARS",
+            "close_feature_schema": "human_exit_features_v1", "close_features": close_features,
+            "close_feature_semantics": "RESEARCH_ONLY_EXIT_DECISION_CONTEXT",
+            "latest_entry_decision_trace": deepcopy(self.brain_market_state.get(p.symbol, {})),
             "quote": tk.model_dump(mode="json"), "broker_specifications": spec.model_dump(mode="json"),
             "cost_policy": costs, "exit_policy": asdict(self._exit_policy()),
             "max_hold_seconds": self.config.paper.max_hold_min * 60,

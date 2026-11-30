@@ -316,3 +316,84 @@ async def test_paper_close_and_counterfactual_continue_during_cpu_fitting(arena)
             release.set()
             model = await task
         assert len(model.predict([[0, 0, 0, 0]])) == 1
+
+
+async def test_human_exit_snapshot_contains_causal_structure_and_normalized_momentum(arena):
+    from backend.core.models import Bar
+    p = position()
+    end = int(time.time()) // 60 * 60
+    for index in range(90):
+        price = 100 + index * .1
+        arena.bars[p.symbol].append(Bar(symbol=p.symbol, timestamp=end-(90-index)*60,
+            open=price, high=price+.4, low=price-.3, close=price+.2, volume=100, spread_points=20))
+    arena.bars[p.symbol].append(Bar(symbol=p.symbol, timestamp=end+3600, open=900, high=1000, low=800, close=999))
+    arena.paper_books["normal"].positions[p.symbol] = p
+    await arena.close_paper_position(arena._paper_position_id("normal", p))
+    snapshot = (await arena.db.list_human_interventions())[0]["snapshot"]
+    assert snapshot["market_structure_status"] == "AVAILABLE"
+    assert "demand_near" in snapshot["market_structure"]
+    assert snapshot["close_feature_schema"] == "human_exit_features_v1"
+    assert snapshot["close_features"]["momentum_5_atr"] > 0
+    assert 0 < snapshot["close_features"]["atr_close"] < .1
+    assert snapshot["last_closed_bar_utc"] == end
+    assert snapshot["close_indicators"]["close"] < 200
+
+
+@pytest.mark.parametrize("final_bid,expected", [(97, "HUMAN_EXIT_BETTER"), (101, "EQUIVALENT")])
+async def test_counterfactual_comparison_human_better_and_equivalent(arena, final_bid, expected):
+    p = position()
+    if expected == "EQUIVALENT":
+        p.tp = 101
+    arena.paper_books["hitrun"].positions[p.symbol] = p
+    await arena.close_paper_position(arena._paper_position_id("hitrun", p))
+    tick = arena.ticks[p.symbol].model_copy(update={"bid": final_bid, "ask": final_bid+.2,
+        "timestamp_ms": arena.ticks[p.symbol].timestamp_ms+1000})
+    await arena._update_paper_positions_on_tick(tick, int(time.time())+1)
+    row = (await arena.db.list_human_interventions())[0]
+    assert row["status"] == "COMPLETE"
+    assert row["outcome"]["comparison"] == expected
+    if expected == "HUMAN_EXIT_BETTER":
+        assert row["outcome"]["human_advantage_r"] > 0
+    else:
+        assert row["outcome"]["human_advantage_r"] == pytest.approx(0)
+
+
+async def test_close_all_all_scope_includes_each_book_once(arena):
+    import httpx
+    from backend.api.routes import create_app
+    arena.env.control_api_token = "paper_control_test_token_123456789"
+    for name in ("normal", "hitrun", "raw", "raw_hitrun"):
+        p = position()
+        arena.paper_books[name].positions[p.symbol] = p
+    selected = arena.paper_snapshot()["positions"]
+    ids = [row["position_id"] for row in selected]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(arena)), base_url="http://test",
+                                headers={"X-Control-Token": arena.env.control_api_token}) as client:
+        payload = {"scope": "all", "position_ids": ids+ids, "confirm_code": "CLOSE_PAPER"}
+        response = await client.post("/api/paper/close-all", json=payload)
+    assert response.status_code == 200
+    assert len(response.json()["results"]) == 4
+    assert all(row["status"] == "CLOSED" for row in response.json()["results"])
+    assert len(await arena.db.list_trades()) == 4
+    assert len(await arena.db.list_human_interventions()) == 4
+    assert not arena.order_sm.pop_commands_for_dispatch()
+
+
+async def test_chart_display_utc_does_not_mutate_stored_bars_and_identifies_close(arena):
+    from backend.core.models import Bar
+    offset = 7200
+    arena.server_offset_sec = offset
+    stamp = (int(time.time()) // 60 - 2)*60
+    native = Bar(symbol="XAUUSD", timestamp=stamp+offset, open=100, high=101, low=99, close=100)
+    arena.bars[native.symbol].append(native)
+    p = position()
+    arena.paper_books["normal"].positions[p.symbol] = p
+    await arena.close_paper_position(arena._paper_position_id("normal", p))
+    state = arena.get_live_state_snapshot()
+    market = next(row for row in state["radar"] if row["symbol"] == p.symbol)
+    assert market["bars"][-1]["timestamp"] == stamp
+    assert native.timestamp == stamp+offset
+    event = next(row for row in state["decisions"] if row["metadata"].get("exit_reason") == "MANUAL_OWNER_CLOSE")
+    assert event["metadata"]["paper_book"] == "normal"
+    assert event["metadata"]["position_id"] == arena._paper_position_id("normal", p)
+    assert abs(event["metadata"]["close_time"] - int(time.time())) < 5
