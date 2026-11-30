@@ -17,7 +17,6 @@ from backend.core.config import TradingConfig
 from backend.core.models import BacktestMetrics, Bar, TradeRecord
 from backend.evolution.meta_labeler import CalibratedMetaLabeler
 from backend.evolution.optimizer import WFOResult
-from backend.evolution.sequence_net import SequenceConvNet
 
 
 @dataclass(slots=True)
@@ -338,7 +337,6 @@ def diagnose_overfitting(
 def format_audit_markdown(audit: dict[str, Any]) -> str:
     """Render structured audit dictionary into the Markdown Scientist OOS Audit Report."""
     coverage = audit.get("coverage", [])
-    dl = audit.get("dl", {})
     ml = audit.get("ml", {})
     bt = audit.get("oos_backtest", {})
     warnings = audit.get("warnings", [])
@@ -364,22 +362,9 @@ def format_audit_markdown(audit: dict[str, Any]) -> str:
     else:
         lines.append("| — | 0 | — | — | 0.00 |")
 
-    cand_oos = dl.get("candidate_oos") or {}
-    champ_oos = dl.get("champion_oos") or {}
     lines += [
         "",
-        "## Pillar 1 — 1D-CNN (DL)",
-        "",
-        f"- Warm-start: {'yes' if dl.get('warm_start') else 'no'}",
-        f"- Train loss: {_fmt(dl.get('train_loss'))}",
-        f"- Val loss: {_fmt(dl.get('val_loss'))}",
-        f"- Val acc: {_fmt(dl.get('val_acc'))}",
-        f"- New model Unseen OOS loss / acc / n: {_fmt(cand_oos.get('loss'))} / {_fmt(cand_oos.get('acc'))} / {_fmt(cand_oos.get('n'), 0)}",
-        f"- Champion Unseen OOS loss / acc / n: {_fmt(champ_oos.get('loss'))} / {_fmt(champ_oos.get('acc'))} / {_fmt(champ_oos.get('n'), 0)}",
-        f"- Gate: **{dl.get('status', 'KEPT')}** — {dl.get('reason', 'no candidate decision')}",
-        f"- Snapshot action: {dl.get('save_action', '')}",
-        "",
-        "## Pillar 2 — Calibrated ML Meta-Labeler",
+        "## Calibrated ML Meta-Labeler",
         "",
         f"- Setup train / OOS: {ml.get('train_setups', 0)} / {ml.get('oos_setups', 0)}",
         f"- Train Brier (in-sample diagnostic) / new OOS Brier score: {_fmt(ml.get('train_brier'))} / {_fmt(ml.get('candidate_brier'))}",
@@ -468,7 +453,7 @@ def format_audit_markdown(audit: dict[str, Any]) -> str:
         lines.append("- Tidak ada peringatan otomatis dari ambang audit ini.")
     lines += [
         "",
-        "> OOS split belum dipakai sebagai final test terpisah: split ini juga menjadi gate adopsi DL/ML. Angka backtest OOS adalah evaluasi kandidat setelah gate, jadi tetap perlu data live/shadow untuk validasi lanjutan.",
+        "> OOS split belum dipakai sebagai final test terpisah: split ini juga menjadi gate adopsi ML. Angka backtest OOS adalah evaluasi kandidat setelah gate, jadi tetap perlu data live/shadow untuk validasi lanjutan.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -478,7 +463,6 @@ def build_training_audit(
     result: WFOResult,
     bars_by_symbol: dict[str, list[Bar]],
     config: TradingConfig,
-    champion_dl: SequenceConvNet,
     champion_ml: CalibratedMetaLabeler,
     server_offset_sec: int,
     window_bars: int,
@@ -486,17 +470,13 @@ def build_training_audit(
     challenger_status: str | None,
 ) -> dict[str, Any]:
     """Render model-selection diagnostics and the separate Champion Gate holdout."""
-    dl_data = result.oos_dl_data
-    new_dl, new_ml = result.candidate_dl, result.candidate_ml
-    dl_candidate_oos = new_dl.evaluate(*dl_data) if new_dl and dl_data is not None else None
-    dl_champion_oos = champion_dl.evaluate(*dl_data) if dl_data is not None else None
+    new_ml = result.candidate_ml
     ox, oy = result.oos_ml_data if result.oos_ml_data is not None else (np.empty((0, 0)), np.empty(0))
     ml_candidate_brier, ml_candidate_acc, ml_probs = _brier_and_accuracy(new_ml, ox, oy)
     ml_champion_brier, _, _ = _brier_and_accuracy(champion_ml, ox, oy)
     calibration_rows, calibration_error = _calibration_curve(ml_probs, oy)
-    dl_train_summary = result.dl_train_summary
     ml_train_brier = result.train_ml_brier
-    dl_decision, ml_decision = result.dl_decision, result.ml_decision
+    ml_decision = result.ml_decision
     metrics, oos_trades = result.challenger_oos, result.oos_trades
     eff_window = window_bars
 
@@ -511,8 +491,8 @@ def build_training_audit(
         bars_by_symbol,
         server_offset_sec,
         len(oy),
-        dl_train_summary,
-        dl_candidate_oos,
+        {},
+        None,
         ml_train_brier,
         ml_candidate_brier,
         calibration_error,
@@ -546,19 +526,6 @@ def build_training_audit(
         "challenger_status": challenger_status,
         "mode_label": mode_label,
         "coverage": coverage_rows,
-        "dl": {
-            "warm_start": False,
-            "train_loss": dl_train_summary.get("train_loss"),
-            "val_loss": dl_train_summary.get("val_loss"),
-            "val_acc": dl_train_summary.get("val_acc"),
-            "candidate_oos": dl_candidate_oos,
-            "champion_oos": dl_champion_oos,
-            "adopted": bool(dl_decision.get("adopted")),
-            "status": "CANDIDATE" if dl_decision.get("adopted") else "KEPT",
-            "reason": str(dl_decision.get("reason", "no candidate decision")),
-            "save_action": save_action(dl_decision),
-            "saved": False,
-        },
         "ml": {
             "train_setups": result.ml_train_summary.get("eligible_samples", 0),
             "oos_setups": int(len(oy)),

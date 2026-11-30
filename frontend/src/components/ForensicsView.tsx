@@ -69,7 +69,7 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
                 <th className="py-1.5 px-2">Strategy / Regime</th>
                 <th className="py-1.5 px-2">Side</th>
                 <th className="py-1.5 px-2">MAE / MFE</th>
-                <th className="py-1.5 px-2">ML / DL</th>
+                <th className="py-1.5 px-2">ML</th>
                 <th className="py-1.5 pl-2 text-right">Net P&L (R)</th>
               </tr>
             </thead>
@@ -89,7 +89,7 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
                         <td className="py-2 px-2">{human(t.strategy_id)} <span className="text-[#8A9BB5]">• {human(t.regime)}</span></td>
                         <td className={`py-2 px-2 mono font-bold ${t.side === 'BUY' ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{t.side}</td>
                         <td className="py-2 px-2 mono"><span className="text-[#EF4444]">{t.mae_r.toFixed(2)}R</span> / <span className="text-[#10B981]">+{t.mfe_r.toFixed(2)}R</span></td>
-                        <td className="py-2 px-2 mono">{Math.round(t.ml_confidence * 100)}% / {Math.round(t.dl_confidence * 100)}%</td>
+                        <td className="py-2 px-2 mono">{Math.round(t.ml_confidence * 100)}%</td>
                         <td className={`py-2 pl-2 text-right mono font-bold ${win ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{win ? '+' : ''}${t.pnl_money.toFixed(2)} ({win ? '+' : ''}{t.pnl_r.toFixed(2)}R)</td>
                       </tr>
                       {isOpen && (

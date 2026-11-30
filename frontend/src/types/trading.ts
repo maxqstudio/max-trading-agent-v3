@@ -27,7 +27,6 @@ export interface RadarSymbol {
   spread_points: number;
   spread_atr_pct: number;
   regime: string;
-  dl: DLPrediction;
   readiness: number;
   buy_pressure: number;
   shield: string;

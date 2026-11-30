@@ -15,9 +15,11 @@ from backend.core.models import (
 )
 from backend.engine.filters import TREND_STRATEGIES, htf_bucket
 from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff
-from backend.evolution.sequence_net import SequenceConvNet
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from backend.evolution.sequence_net import SequenceConvNet
 from backend.evolution.experience_integrity import entry_provenance, fingerprint
-from backend.features.dataset import META_FEATURE_NAMES, build_sequence_tensor, extract_meta_features
+from backend.features.dataset import META_FEATURE_NAMES, extract_meta_features
 from backend.features import ichimoku
 from backend.features.daylevels import prev_day_series
 from backend.features.structure import structure_context
@@ -76,7 +78,7 @@ class CausalBacktester:
                 continue
             spec = sym_specs.get(symbol, DEFAULT_SPECS["XAUUSD"])
             replay_provenance = entry_provenance(config, config.app.version, 0, spec, environment="historical_replay")
-            replay_provenance["model_components"] = {"dl_used": bool(dl_net and dl_net.trained), "ml_used": bool(ml_labeler and ml_labeler.trained)}
+            replay_provenance["model_components"] = {"ml_used": bool(ml_labeler and ml_labeler.trained)}
             replay_provenance["dataset_hash"] = fingerprint([b.model_dump(mode="json") for b in bars])
             # Higher-timeframe direction known at each bar (completed M15/H1 bars only).
             m15_bias = htf_bias_series(bars, 15)
@@ -129,9 +131,8 @@ class CausalBacktester:
                     i += 1
                     continue
 
-                # Causal DL inference
-                seq = build_sequence_tensor(window, seq_len=config.ai.dl_seq_len, point=spec.point)
-                dl_pred = dl_net.predict(seq) if (dl_net is not None and dl_net.trained) else DLPrediction()
+                # Legacy feature slots are neutral constants, never model predictions.
+                dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
                 feat_vec = extract_meta_features(
                     best_sig, assess.indicators, spread_price, dl_pred, bars[i].timestamp,
                     htf=(m15_bias[i], h1_bias[i]), server_offset_sec=self.server_offset_sec,

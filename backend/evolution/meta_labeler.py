@@ -28,7 +28,7 @@ def effective_ml_cutoff(ml_min_probability: float, rr_ratio: float) -> float:
 
 
 class CalibratedMetaLabeler:
-    """Pillar 2 (ML): Calibrated HistGradientBoosting Meta-Labeler predicting P(win | signal, regime, DL, spread)."""
+    """Pillar 2 (ML): Calibrated HistGradientBoosting Meta-Labeler predicting P(win | signal, regime, spread)."""
 
     def __init__(self, random_state: int = 42) -> None:
         self.random_state = random_state
@@ -37,20 +37,8 @@ class CalibratedMetaLabeler:
         self.brier_score: float = 0.25
         self.oos_accuracy: float = 0.50
         self.n_samples: int = 0
-        self.calibration_points: list[tuple[float, float]] = [
-            (0.25, 0.24),
-            (0.45, 0.44),
-            (0.60, 0.61),
-            (0.75, 0.74),
-        ]
-        self.feature_importances: list[dict[str, Any]] = [
-            {"name": "dl_prob_align", "importance": 0.22},
-            {"name": "spread_atr_ratio", "importance": 0.18},
-            {"name": "wick_align", "importance": 0.15},
-            {"name": "adx_norm", "importance": 0.13},
-            {"name": "raw_confidence", "importance": 0.12},
-            {"name": "dl_vol_expansion", "importance": 0.10},
-        ]
+        self.calibration_points: list[tuple[float, float]] = []
+        self.feature_importances: list[dict[str, Any]] = []
 
     def fit_purged_walk_forward(
         self,
@@ -143,11 +131,10 @@ class CalibratedMetaLabeler:
 
     def predict_proba_batch(self, x: np.ndarray) -> np.ndarray:
         if not self.trained or self.model is None:
-            # Cold-start calibrated heuristic prior combining raw confidence (idx 10), spread/ATR (idx 17), DL align (idx 20)
+            # Cold-start calibrated heuristic prior combining raw confidence (idx 10), spread/ATR (idx 17)
             raw_conf = np.clip(x[:, 10], 0.35, 0.90)
             sp_pen = np.clip(x[:, 17] * 0.25, 0.0, 0.25)
-            dl_boost = (x[:, 20] - 0.33) * 0.25
-            return np.clip(raw_conf - sp_pen + dl_boost, 0.25, 0.85)
+            return np.clip(raw_conf - sp_pen, 0.25, 0.85)
         n_in = getattr(self.model, "n_features_in_", None)
         if n_in is not None and x.shape[1] > n_in:
             x = x[:, :n_in]  # model trained before newer features were appended

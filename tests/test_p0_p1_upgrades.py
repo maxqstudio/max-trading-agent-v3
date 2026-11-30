@@ -815,7 +815,6 @@ async def test_p0_atomic_champion_bundle_promote_and_rollback(tmp_path):
     import numpy as np
     from backend.core.models import BacktestMetrics, ParameterPatch
     from backend.evolution.meta_labeler import CalibratedMetaLabeler
-    from backend.evolution.sequence_net import SequenceConvNet
 
     cfg = TradingConfig()
     cfg.app.database_path = str(tmp_path / "atomic.db")
@@ -830,52 +829,42 @@ async def test_p0_atomic_champion_bundle_promote_and_rollback(tmp_path):
         orch = TradingOrchestrator(cfg, env, db, llm_router=LLMRouter(resolved=[]))
         await orch.initialize_from_storage()
 
-        # Seed distinct Champion v1 DL/ML weights
+        # Seed distinct Champion v1 ML weights.
         rng = np.random.default_rng(1)
-        x_seq = rng.normal(size=(40, 32, 8))
-        yd = rng.integers(0, 3, size=(40,))
-        yv = rng.integers(0, 2, size=(40,)).astype(np.float64)
-        orch.dl_net = SequenceConvNet(seed=10)
-        orch.dl_net.fit(x_seq, yd, yv, epochs=2)
-        v1_w1 = orch.dl_net.params["w1"].copy()
-
         x_tab = rng.normal(size=(60, 24))
         y_tab = (x_tab[:, 0] > 0).astype(np.int64)
         orch.ml_labeler = CalibratedMetaLabeler(random_state=10)
         orch.ml_labeler.fit_purged_walk_forward(x_tab, y_tab)
         v1_ver = orch.gate.active_snapshot.version_id
+        v1_probs = orch.ml_labeler.predict_proba_batch(x_tab).copy()
 
-        # Stage Challenger v2 with distinct DL/ML weights
+        # Stage Challenger v2 with distinct ML weights
         strong = BacktestMetrics(total_trades=40, profit_factor=1.6, sharpe_ratio=2.0, expectancy_r=0.3, max_drawdown_pct=1.0, mc_p95_dd_pct=2.0)
         base = BacktestMetrics(total_trades=40, profit_factor=1.2, sharpe_ratio=1.0, expectancy_r=0.1, max_drawdown_pct=2.0, mc_p95_dd_pct=3.0)
         cand = orch.gate.submit_candidate(cfg, [ParameterPatch(path="ai.ml_min_probability", old_value=0.56, new_value=0.60)], strong, base)
         assert cand.status == "SHADOWING"
 
-        cand_dl = SequenceConvNet(seed=99)
-        cand_dl.fit(x_seq, yd, yv, epochs=2)
-        v2_w1 = cand_dl.params["w1"].copy()
-        assert not np.allclose(v1_w1, v2_w1)
-
         cand_ml = CalibratedMetaLabeler(random_state=99)
-        cand_ml.fit_purged_walk_forward(x_tab, y_tab)
-        orch.shadow_dl_net = cand_dl
+        cand_ml.fit_purged_walk_forward(x_tab, 1-y_tab)
+        v2_probs = cand_ml.predict_proba_batch(x_tab).copy()
+        assert not np.allclose(v1_probs, v2_probs)
         orch.shadow_ml_labeler = cand_ml
-        orch._save_version_models(cand.version_id, cand_dl, cand_ml)
+        orch._save_version_models(cand.version_id, cand_ml)
 
         # While SHADOWING: Champion weights MUST remain v1, and premature promote MUST return None
-        assert np.allclose(orch.dl_net.params["w1"], v1_w1)
+        assert np.allclose(orch.ml_labeler.predict_proba_batch(x_tab), v1_probs)
         assert await orch.promote_active_challenger("premature") is None
 
-        # Pass Shadow Arena -> PENDING_APPROVAL -> atomic promote activates v2 DL/ML weights
+        # Pass Shadow Arena -> PENDING_APPROVAL -> atomic promote activates v2 ML weights
         cand.status = "PENDING_APPROVAL"
         promoted = await orch.promote_active_challenger("validated")
         assert promoted is not None
-        assert np.allclose(orch.dl_net.params["w1"], v2_w1)
-        assert orch.shadow_dl_net is None
+        assert np.allclose(orch.ml_labeler.predict_proba_batch(x_tab), v2_probs)
+        assert orch.shadow_ml_labeler is None
 
-        # Atomic rollback to v1 MUST restore v1 DL weights too!
+        # Atomic rollback to v1 MUST restore v1 ML weights too!
         restored = await orch.rollback_champion(v1_ver)
         assert restored is not None
-        assert np.allclose(orch.dl_net.params["w1"], v1_w1)
+        assert np.allclose(orch.ml_labeler.predict_proba_batch(x_tab), v1_probs)
     finally:
         await db.close()

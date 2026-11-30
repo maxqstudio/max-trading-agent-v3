@@ -52,19 +52,6 @@ interface AuditPayload {
   force: boolean;
   mode_label: string;
   coverage: CoverageRow[];
-  dl: {
-    warm_start: boolean;
-    train_loss: number | null;
-    val_loss: number | null;
-    val_acc: number | null;
-    candidate_oos: { loss?: number; acc?: number; n?: number } | null;
-    champion_oos: { loss?: number; acc?: number; n?: number } | null;
-    adopted: boolean;
-    status: string;
-    reason: string;
-    save_action: string;
-    saved: boolean;
-  };
   ml: {
     train_setups: number;
     oos_setups: number;
@@ -117,11 +104,9 @@ interface ResearchStatus {
   } | null;
   window_bars_default: number;
   recency_half_life_days: number;
-  dl_min_oos_gain: number;
   ml_min_oos_gain: number;
   server_offset_sec: number;
   coverage: CoverageRow[];
-  dl_champion: { trained: boolean; val_acc: number };
   ml_champion: { trained: boolean; samples: number; brier_score: number; oos_accuracy: number };
   last_audit: AuditPayload | null;
 }
@@ -305,12 +290,6 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
             </div>
             <div className="flex items-center gap-3 mono text-[#8A9BB5]">
               <span>
-                Active DL:{' '}
-                <b className={status?.dl_champion?.trained ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
-                  {status?.dl_champion?.trained ? `TRAINED (val ${fmtPct(status.dl_champion.val_acc)})` : 'UNTRAINED'}
-                </b>
-              </span>
-              <span>
                 Active ML:{' '}
                 <b className={status?.ml_champion?.trained ? 'text-[#10B981]' : 'text-[#F59E0B]'}>
                   {status?.ml_champion?.trained
@@ -388,7 +367,7 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
           <FlaskConical className="w-8 h-8 text-[#06B6D4] mx-auto opacity-80" />
           <div className="text-sm font-bold">No Training Ground Audit Yet</div>
           <p className="text-xs text-[#8A9BB5] max-w-lg mx-auto">
-            Click <b>Run Training &amp; OOS Audit</b> above to train the 1D-CNN and Calibrated ML Meta-Labeler on your local
+            Click <b>Run Training &amp; OOS Audit</b> above to train the Calibrated ML Meta-Labeler on your local
             broker M1 history and inspect calibration, feature importances, OOS backtest metrics, and overfitting warnings.
           </p>
         </div>
@@ -434,7 +413,7 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
 
             {audit.warnings.length === 0 ? (
               <div className="text-xs text-[#6EE7B7]">
-                No automated overfitting warnings triggered at current audit thresholds (span ≥ 7d, OOS setups ≥ 100, healthy DL/ML generalization gap, ECE ≤ 0.08).
+                No automated overfitting warnings triggered at current audit thresholds (span ≥ 7d, OOS setups ≥ 100, healthy ML generalization gap, ECE ≤ 0.08).
               </div>
             ) : (
               <div className="flex flex-wrap gap-2">
@@ -453,78 +432,13 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
             </p>
           </div>
 
-          {/* Pillar 1 (DL) & Pillar 2 (ML) Cards */}
+          {/* ML diagnostics */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-            {/* Pillar 1: 1D-CNN */}
-            <div className="xl:col-span-5 cockpit-card rounded-lg p-3.5 space-y-3">
+            {/* Calibrated ML Meta-Labeler */}
+            <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider">Pillar 1 — 1D-CNN Sequence Model</h3>
-                  <div className="text-[11px] text-[#8A9BB5]">
-                    Warm-start: <b className="text-white">{audit.dl.warm_start ? 'Yes' : 'No (fresh)'}</b> · {audit.dl.save_action}
-                  </div>
-                </div>
-                <span
-                  className={`mono text-xs font-bold px-2 py-0.5 rounded border ${
-                    audit.dl.adopted
-                      ? 'bg-[#10B981]/15 text-[#10B981] border-[#10B981]/40'
-                      : 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/40'
-                  }`}
-                >
-                  {audit.dl.status}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className="p-2.5 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">Train Loss</div>
-                  <div className="mono font-bold text-sm mt-0.5">{fmt(audit.dl.train_loss)}</div>
-                </div>
-                <div className="p-2.5 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">Val Loss</div>
-                  <div className="mono font-bold text-sm mt-0.5">{fmt(audit.dl.val_loss)}</div>
-                </div>
-                <div className="p-2.5 rounded cockpit-sub">
-                  <div className="text-[#8A9BB5]">Val Acc</div>
-                  <div className="mono font-bold text-sm mt-0.5 text-[#06B6D4]">{fmtPct(audit.dl.val_acc)}</div>
-                </div>
-              </div>
-
-              <table className="w-full text-xs text-left border-collapse mono">
-                <thead>
-                  <tr className="border-b border-[#1F2D45] text-[#8A9BB5] font-sans">
-                    <th className="py-1.5">Unseen OOS</th>
-                    <th className="py-1.5 text-right">Loss</th>
-                    <th className="py-1.5 text-right">Direction Acc</th>
-                    <th className="py-1.5 text-right">Samples</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1F2D45]/70">
-                  <tr>
-                    <td className="py-1.5 font-sans font-semibold text-white">New Candidate</td>
-                    <td className="py-1.5 text-right">{fmt(audit.dl.candidate_oos?.loss)}</td>
-                    <td className="py-1.5 text-right">{fmtPct(audit.dl.candidate_oos?.acc)}</td>
-                    <td className="py-1.5 text-right">{audit.dl.candidate_oos?.n ? Math.round(audit.dl.candidate_oos.n).toLocaleString() : '—'}</td>
-                  </tr>
-                  <tr>
-                    <td className="py-1.5 font-sans text-[#8A9BB5]">Previous Champion</td>
-                    <td className="py-1.5 text-right text-[#8A9BB5]">{fmt(audit.dl.champion_oos?.loss)}</td>
-                    <td className="py-1.5 text-right text-[#8A9BB5]">{fmtPct(audit.dl.champion_oos?.acc)}</td>
-                    <td className="py-1.5 text-right text-[#8A9BB5]">{audit.dl.champion_oos?.n ? Math.round(audit.dl.champion_oos.n).toLocaleString() : '—'}</td>
-                  </tr>
-                </tbody>
-              </table>
-
-              <div className="p-2 rounded cockpit-sub text-[11px] text-[#8A9BB5] mono">
-                Gate: {audit.dl.reason}
-              </div>
-            </div>
-
-            {/* Pillar 2: Calibrated ML Meta-Labeler */}
-            <div className="xl:col-span-7 cockpit-card rounded-lg p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider">Pillar 2 — Calibrated ML Meta-Labeler</h3>
+                  <h3 className="text-xs font-bold uppercase tracking-wider">Calibrated ML Meta-Labeler</h3>
                   <div className="text-[11px] text-[#8A9BB5]">
                     Setups: <b className="text-white">{audit.ml.train_setups}</b> train / <b className="text-white">{audit.ml.oos_setups}</b> OOS · {audit.ml.save_action}
                   </div>

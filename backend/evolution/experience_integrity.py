@@ -15,7 +15,7 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-FEATURE_SCHEMA = "meta-v1:" + fingerprint(META_FEATURE_NAMES)[:16]
+FEATURE_SCHEMA = "meta-v3-ml-only:" + fingerprint(META_FEATURE_NAMES)[:16]
 
 EXPERIENCE_COLUMNS = (
     "exp_id", "source", "book", "symbol", "strategy_id", "regime", "side", "open_time",

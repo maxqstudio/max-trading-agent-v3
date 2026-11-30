@@ -44,8 +44,7 @@ from backend.engine.hitrun_stop import Ghost, HitRunArm, HitRunPlan, HitRunTuner
 from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff
 from backend.evolution.optimizer import PurgedWalkForwardOptimizer
 from backend.evolution.pretrain import build_training_audit
-from backend.evolution.sequence_net import SequenceConvNet
-from backend.features.dataset import build_sequence_tensor, extract_meta_features
+from backend.features.dataset import extract_meta_features
 from backend.features.htf import alignment, htf_bias, session_of
 from backend.features import ichimoku
 from backend.features.daylevels import prev_day_range
@@ -164,7 +163,6 @@ class TradingOrchestrator:
         self.bars: dict[str, deque[Bar]] = {s: deque(maxlen=BAR_BUFFER) for s in config.instruments.symbols}
         self.ticks: dict[str, TickSnapshot] = {}
         self.regimes: dict[str, MarketRegime] = {s: MarketRegime.RANGING for s in config.instruments.symbols}
-        self.dl_preds: dict[str, DLPrediction] = {s: DLPrediction() for s in config.instruments.symbols}
         self.readiness: dict[str, int] = {s: 35 for s in config.instruments.symbols}
         self.buy_pressure: dict[str, int] = {s: 50 for s in config.instruments.symbols}
         self.shield_status: dict[str, str] = {s: "CLEAR" for s in config.instruments.symbols}
@@ -185,9 +183,7 @@ class TradingOrchestrator:
         self.suite = StrategySuite.from_config(config)
 
         # Existing model components (further Lite pruning pending)
-        self.dl_net = SequenceConvNet()
         self.ml_labeler = CalibratedMetaLabeler()
-        self.shadow_dl_net: SequenceConvNet | None = None
         self.shadow_ml_labeler: CalibratedMetaLabeler | None = None
         self.optimizer = PurgedWalkForwardOptimizer()
         self.training_executor: ProcessPoolExecutor | None = None
@@ -295,15 +291,9 @@ class TradingOrchestrator:
             self.recent_decisions.appendleft(ev)
 
         active_version = self.gate.active_snapshot.version_id
-        self.dl_net, self.ml_labeler = self._read_version_models(active_version)
-        if len(self.gate.snapshots) == 1 and self.gate.active_snapshot.note == "Initial Champion baseline":
-            if not self.dl_net.trained:
-                self.dl_net.load(Path(self.config.app.snapshots_dir) / "dl_champion.npz")
-            if not self.ml_labeler.trained:
-                self.ml_labeler.load(Path(self.config.app.snapshots_dir) / "ml_champion.pkl")
-            self._save_version_models(active_version, self.dl_net, self.ml_labeler)
+        self.ml_labeler = self._read_version_models(active_version)
         if (candidate := self.gate.active_challenger) is not None:
-            self.shadow_dl_net, self.shadow_ml_labeler = self._read_version_models(candidate.version_id)
+            self.shadow_ml_labeler = self._read_version_models(candidate.version_id)
             if candidate.status == "SHADOWING":
                 trades = await self.db.list_trades(
                     is_shadow=True, version_id=candidate.version_id,
@@ -362,7 +352,6 @@ class TradingOrchestrator:
         self.specs.setdefault(sym, DEFAULT_SPECS.get(sym, DEFAULT_SPECS["XAUUSD"]).model_copy(deep=True))
         self.bars.setdefault(sym, deque(maxlen=BAR_BUFFER))
         self.regimes.setdefault(sym, MarketRegime.RANGING)
-        self.dl_preds.setdefault(sym, DLPrediction())
         self.readiness.setdefault(sym, 35)
         self.buy_pressure.setdefault(sym, 50)
         self.shield_status.setdefault(sym, "CLEAR")
@@ -476,10 +465,10 @@ class TradingOrchestrator:
                         symbol="SYSTEM",
                         category="EVOLUTION",
                         tag="AUTO ROLLBACK",
-                        message=f"Post-promotion drawdown triggered automatic rollback to Champion {rolled.version_id} (config + DL/ML weights)",
+                        message=f"Post-promotion drawdown triggered automatic rollback to Champion {rolled.version_id} (config + ML weights)",
                     )
                 )
-                await self._notify(f"AUTO-ROLLBACK TRIGGERED! Restored Champion {rolled.version_id} (config + DL/ML)")
+                await self._notify(f"AUTO-ROLLBACK TRIGGERED! Restored Champion {rolled.version_id} (config + ML)")
 
         # 4. Ingest live ticks & update Shadow Arena positions
         for tk in req.ticks:
@@ -525,7 +514,7 @@ class TradingOrchestrator:
                     buf.append(bar)
                 await self._evaluate_symbol_on_bar_close(bar, now_sec)
 
-        # 5b. Auto-train DL/ML once startup backfill finishes streaming (or enough live bars accumulate)
+        # 5b. Auto-train ML once startup backfill finishes streaming (or enough live bars accumulate)
         self._maybe_trigger_auto_warmup()
 
         # 6. Deterministic exits are independent of retired RL configuration.
@@ -592,10 +581,8 @@ class TradingOrchestrator:
         # Shock bar detection
         self.shields.record_bar_for_shock(sym, bar, assess.indicators.atr14, now_sec)
 
-        # Pillar 1 (DL): 1D-CNN Sequence prediction
-        seq = build_sequence_tensor(bar_list, seq_len=self.config.ai.dl_seq_len, point=spec.point)
-        dl_pred = self.dl_net.predict(seq)
-        self.dl_preds[sym] = dl_pred
+        # Reserved legacy vector slots: constants, not a CNN prediction.
+        dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
 
         # Market Shields evaluation
         tick = self.ticks.get(sym)
@@ -627,11 +614,10 @@ class TradingOrchestrator:
         if not signals:
             # Compute live hunting readiness from indicator alignment so Cockpit always shows active hunt progress
             adx_score = min(45, int(assess.indicators.adx14 * 1.4))
-            dl_dir = int(max(dl_pred.prob_up, dl_pred.prob_down) * 45)
-            self.readiness[sym] = max(18, min(79, adx_score + dl_dir // 2))
+            self.readiness[sym] = max(18, min(79, adx_score))
             self.active_thought = (
                 f"{sym} [{assess.regime.value}] hunting M1 setups — ADX {assess.indicators.adx14:.1f} • "
-                f"DL Up {dl_pred.prob_up:.0%}/Dn {dl_pred.prob_down:.0%} • Readiness {self.readiness[sym]}%"
+                f"Readiness {self.readiness[sym]}%"
             )
             return
 
@@ -657,8 +643,7 @@ class TradingOrchestrator:
             self.config, self.gate.active_snapshot.version_id, bar.timestamp - self.server_offset_sec,
             spec, environment="simulator" if self.config.app.trading_mode == TradingMode.SIMULATOR else
             ("mt5_demo" if self.account.is_demo else "mt5_real"))
-        learning_context["model_components"] = {"dl": self.gate.active_snapshot.version_id if self.dl_net.trained else "untrained",
-                                                 "ml": self.gate.active_snapshot.version_id if self.ml_labeler.trained else "untrained"}
+        learning_context["model_components"] = {"ml": self.gate.active_snapshot.version_id if self.ml_labeler.trained else "untrained"}
         ml_prob = self.ml_labeler.predict_win_probability(feat_vec)
         dl_align = dl_pred.prob_up if best_sig.side == Side.BUY else dl_pred.prob_down
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -677,7 +662,7 @@ class TradingOrchestrator:
                     tag="ML FILTER",
                     strategy_id=best_sig.strategy_id,
                     side=best_sig.side.value,
-                    message=f"Rejected: Calibrated P(win) {ml_prob:.2f} < {ml_cutoff:.2f} (RR {sig_rr:.1f}) | DL align {dl_align:.2f}",
+                    message=f"Rejected: Calibrated P(win) {ml_prob:.2f} < {ml_cutoff:.2f} (RR {sig_rr:.1f})",
                     latency_ms=lat_ms,
                 )
             )
@@ -747,7 +732,7 @@ class TradingOrchestrator:
                     tag="SHADOW ONLY",
                     strategy_id=best_sig.strategy_id,
                     side=best_sig.side.value,
-                    message=f"Paper trade {best_sig.side.value} {risk_dec.volume} lot (ML {ml_prob:.0%}, DL {dl_align:.0%}) — no MT5 order in SHADOW_ONLY{note}",
+                    message=f"Paper trade {best_sig.side.value} {risk_dec.volume} lot (ML {ml_prob:.0%}) — no MT5 order in SHADOW_ONLY{note}",
                     latency_ms=lat_ms,
                 )
             )
@@ -803,7 +788,7 @@ class TradingOrchestrator:
         if queued:
             self.active_thought = (
                 f"FIRING {sym} {best_sig.side.value} {volume} lot via {best_sig.strategy_id} "
-                f"(ML {ml_prob:.0%}, DL {dl_align:.0%})"
+                f"(ML {ml_prob:.0%})"
             )
             await self._log_decision(
                 DecisionEvent(
@@ -812,7 +797,7 @@ class TradingOrchestrator:
                     tag="ORDER SENT",
                     strategy_id=best_sig.strategy_id,
                     side=best_sig.side.value,
-                    message=f"{best_sig.side.value} {volume} lot | ML {ml_prob:.0%} • DL {dl_align:.0%} • {best_sig.reason}{note}",
+                    message=f"{best_sig.side.value} {volume} lot | ML {ml_prob:.0%} • {best_sig.reason}{note}",
                     latency_ms=lat_ms,
                 )
             )
@@ -1212,12 +1197,12 @@ class TradingOrchestrator:
         )
 
     def _maybe_trigger_auto_warmup(self) -> None:
-        """Auto-run the first DL/ML training cycle once historical backfill settles or enough bars exist."""
+        """Auto-run the first ML training cycle once historical backfill settles or enough bars exist."""
         if (
             self._warmup_triggered
             or self.evolution_running
             or not self.config.evolution.auto_warmup_on_backfill
-            or (self.dl_net.trained and self.ml_labeler.trained)
+            or self.ml_labeler.trained
         ):
             return
         last_bf = getattr(self, "_last_backfill_ts", 0.0)
@@ -1469,14 +1454,9 @@ class TradingOrchestrator:
         if max_cost_ratio > 0 and (spread_px + comm_px) / risk_d > max_cost_ratio:
             return
 
-        # Mirror Champion's RR-aware ML Meta-Labeler gate using Challenger's staged DL/ML bundle when present
-        sh_dl = self.shadow_dl_net if (self.shadow_dl_net is not None and self.shadow_dl_net.trained) else self.dl_net
+        # Mirror Champion's RR-aware ML Meta-Labeler gate using Challenger's staged ML bundle when present
         sh_ml = self.shadow_ml_labeler if (self.shadow_ml_labeler is not None and self.shadow_ml_labeler.trained) else self.ml_labeler
-        if sh_dl is not self.dl_net and sh_dl.trained:
-            seq = build_sequence_tensor(bars, seq_len=shadow_cfg.ai.dl_seq_len, point=spec.point)
-            sh_dl_pred = sh_dl.predict(seq)
-        else:
-            sh_dl_pred = dl_pred
+        sh_dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
         feat = extract_meta_features(
             best, snap, spread_px, sh_dl_pred, bars[-1].timestamp, htf=htf, server_offset_sec=self.server_offset_sec,
             structure=structure_context(bars, ichi_m15, prev_day),
@@ -1489,8 +1469,7 @@ class TradingOrchestrator:
         learning_context = entry_provenance(
             shadow_cfg, cand.version_id, bars[-1].timestamp - self.server_offset_sec, spec,
             environment="simulator" if self.config.app.trading_mode == TradingMode.SIMULATOR else "shadow")
-        learning_context["model_components"] = {"dl": cand.version_id if sh_dl is self.shadow_dl_net else self.gate.active_snapshot.version_id,
-                                                 "ml": cand.version_id if sh_ml is self.shadow_ml_labeler else self.gate.active_snapshot.version_id}
+        learning_context["model_components"] = {"ml": cand.version_id if sh_ml is self.shadow_ml_labeler else self.gate.active_snapshot.version_id}
         base_ver = cand.version_id
         stages = self._stages_inside(best, entry, best.tp_price)
         changed = False
@@ -1705,7 +1684,7 @@ class TradingOrchestrator:
 
             config = self.config
             champion_version = self.gate.active_snapshot.version_id
-            champion_dl, champion_ml = self.dl_net, self.ml_labeler
+            champion_ml = self.ml_labeler
             offset = self.server_offset_sec
             self.optimizer.backtester.server_offset_sec = offset
             self.training_phase = "replaying"
@@ -1728,7 +1707,7 @@ class TradingOrchestrator:
             self.training_phase = "training_and_validation"
             wfo = await self._training_compute(
                 self.optimizer.run, bars_map, config, None,
-                self.specs.copy(), champion_dl, champion_ml, config.evolution.param_window_bars,
+                self.specs.copy(), None, champion_ml, config.evolution.param_window_bars,
                 ml_samples=samples,
             )
 
@@ -1743,7 +1722,7 @@ class TradingOrchestrator:
                         candidate_status = "CANDIDATE_IN_REVIEW"
                     elif self.gate.active_snapshot.version_id != champion_version or self.config is not config:
                         candidate_status = "CHAMPION_CHANGED"
-                    elif not (wfo.best_patches or wfo.dl_decision.get("adopted") or wfo.ml_decision.get("adopted")):
+                    elif not (wfo.best_patches or wfo.ml_decision.get("adopted")):
                         candidate_status = "NO_CHANGES"
                     else:
                         candidate_gate = deepcopy(self.gate)
@@ -1756,12 +1735,11 @@ class TradingOrchestrator:
                         )
                         candidate_status = candidate.status
                         if candidate.status == "SHADOWING":
-                            self._save_version_models(candidate.version_id, wfo.trained_dl, wfo.trained_ml)
+                            self._save_version_models(candidate.version_id, wfo.trained_ml)
                         await self.db.save_challenger(candidate)
                         self.gate = candidate_gate
                         if candidate.status == "SHADOWING":
                             self.shadow_suite = StrategySuite.from_config(wfo.best_config)
-                            self.shadow_dl_net = wfo.trained_dl
                             self.shadow_ml_labeler = wfo.trained_ml
 
             result = {
@@ -1769,9 +1747,7 @@ class TradingOrchestrator:
                 "challenger_status": candidate_status,
                 "challenger": candidate.model_dump(mode="json") if candidate else None,
                 "reflection": None,  # legacy response field; no reflection is generated
-                "dl_train": wfo.dl_train_summary,
                 "ml_train": wfo.ml_train_summary,
-                "dl_decision": wfo.dl_decision,
                 "ml_decision": wfo.ml_decision,
                 "training_bars": {symbol: len(bars) for symbol, bars in bars_map.items()},
                 "train_cut_utc": cutoff,
@@ -1780,7 +1756,7 @@ class TradingOrchestrator:
             if research:
                 audit = await self._training_compute(
                     build_training_audit,
-                    result=wfo, bars_by_symbol=bars_map, config=config, champion_dl=champion_dl,
+                    result=wfo, bars_by_symbol=bars_map, config=config,
                     champion_ml=champion_ml, server_offset_sec=offset, window_bars=limit,
                     dry_run=dry_run, challenger_status=candidate_status,
                 )
@@ -1803,31 +1779,21 @@ class TradingOrchestrator:
             self.evolution_running = False
             self.training_phase = None
 
-    def _version_model_paths(self, version_id: str) -> tuple[str, str]:
+    def _version_model_path(self, version_id: str) -> str:
         safe = "".join(ch if (ch.isalnum() or ch in ".-_") else "_" for ch in version_id)
-        base = self.config.app.snapshots_dir
-        return f"{base}/dl_{safe}.npz", f"{base}/ml_{safe}.pkl"
+        return f"{self.config.app.snapshots_dir}/ml_lite_{safe}.pkl"
 
-    def _save_version_models(
-        self,
-        version_id: str,
-        dl_net: SequenceConvNet | None,
-        ml_labeler: CalibratedMetaLabeler | None,
-    ) -> None:
-        dl_p, ml_p = self._version_model_paths(version_id)
-        if dl_net is not None and dl_net.trained:
-            dl_net.save(dl_p)
+    def _save_version_models(self, version_id: str, ml_labeler: CalibratedMetaLabeler | None) -> None:
         if ml_labeler is not None and ml_labeler.trained:
-            ml_labeler.save(ml_p)
+            ml_labeler.save(self._version_model_path(version_id))
 
-    def _read_version_models(self, version_id: str) -> tuple[SequenceConvNet, CalibratedMetaLabeler]:
-        dl_path, ml_path = self._version_model_paths(version_id)
-        dl, ml = SequenceConvNet(), CalibratedMetaLabeler()
-        if Path(dl_path).exists() and not dl.load(dl_path):
-            raise RuntimeError(f"Unable to load DL snapshot {version_id}")
+    def _read_version_models(self, version_id: str) -> CalibratedMetaLabeler:
+        # V2 models used CNN features. Never load them as Lite models.
+        ml_path = self._version_model_path(version_id)
+        ml = CalibratedMetaLabeler()
         if Path(ml_path).exists() and not ml.load(ml_path):
-            raise RuntimeError(f"Unable to load ML snapshot {version_id}")
-        return dl, ml
+            raise RuntimeError(f"Unable to load Lite ML snapshot {version_id}")
+        return ml
 
     async def promote_active_challenger(self, note: str = "Approved by operator") -> Any:
         """Publish the approved config and staged models together."""
@@ -1837,15 +1803,14 @@ class TradingOrchestrator:
             snapshot = gate.promote_active_challenger(note=note, current_equity=self.account.equity)
             if snapshot is None:
                 return None
-            dl = self.shadow_dl_net if self.shadow_dl_net is not None else self.dl_net
             ml = self.shadow_ml_labeler if self.shadow_ml_labeler is not None else self.ml_labeler
-            self._save_version_models(self.gate.active_snapshot.version_id, self.dl_net, self.ml_labeler)
-            self._save_version_models(snapshot.version_id, dl, ml)
+            self._save_version_models(self.gate.active_snapshot.version_id, self.ml_labeler)
+            self._save_version_models(snapshot.version_id, ml)
             await self.db.save_gate_state(gate.snapshots, candidate)
             self.gate = gate
-            self.dl_net, self.ml_labeler = dl, ml
+            self.ml_labeler = ml
             self.apply_champion_config(gate.active_config)
-            self.shadow_dl_net = self.shadow_ml_labeler = None
+            self.shadow_ml_labeler = None
             self.shadow_suite = None
             return snapshot
 
@@ -1857,20 +1822,19 @@ class TradingOrchestrator:
                 return False
             await self.db.save_challenger(candidate)
             self.gate = gate
-            self.shadow_dl_net = self.shadow_ml_labeler = None
+            self.shadow_ml_labeler = None
             self.shadow_suite = None
             return True
 
     async def _commit_rollback(self, gate: ChampionChallengerGate, version_id: str) -> None:
-        dl, ml = self._read_version_models(version_id)
+        ml = self._read_version_models(version_id)
         candidate = gate.active_challenger
         if candidate is not None:
             gate.reject_active_challenger("Champion changed during Shadow Arena")
         await self.db.save_gate_state(gate.snapshots, candidate)
         self.gate = gate
-        self.dl_net, self.ml_labeler = dl, ml
+        self.ml_labeler = ml
         self.apply_champion_config(gate.active_config)
-        self.shadow_dl_net = self.shadow_ml_labeler = None
         self.shadow_suite = None
 
     async def _check_champion_rollback(self) -> Any:
@@ -1895,7 +1859,7 @@ class TradingOrchestrator:
             return restored
 
     async def get_research_status(self) -> dict[str, Any]:
-        """Training Ground / Research Lab status: DB M1 bar coverage, active DL/ML champions, and last OOS audit."""
+        """Training Ground / Research Lab status: DB M1 bar coverage, active ML champions, and last OOS audit."""
         raw_cov = await self.db.get_bar_coverage("M1")
         target_bars = max(600, self.config.evolution.train_window_bars)
         offset = self.server_offset_sec
@@ -1949,14 +1913,9 @@ class TradingOrchestrator:
             "experiences": await self.experiences.get_stats(),
             "window_bars_default": target_bars,
             "recency_half_life_days": self.config.evolution.recency_half_life_days,
-            "dl_min_oos_gain": self.config.evolution.dl_min_oos_gain,
             "ml_min_oos_gain": self.config.evolution.ml_min_oos_gain,
             "server_offset_sec": offset,
             "coverage": coverage,
-            "dl_champion": {
-                "trained": self.dl_net.trained,
-                "val_acc": round(self.dl_net.last_val_accuracy, 4),
-            },
             "ml_champion": self.ml_labeler.diagnostics(),
             "last_audit": self.last_research_audit,
         }
@@ -2094,9 +2053,8 @@ class TradingOrchestrator:
         tick = self.ticks.get(sym)
         if tick is None:
             return {"ok": False, "reason": "No tick data yet"}
-        dl = self.dl_preds.get(sym, DLPrediction())
-        side = Side.BUY if dl.prob_up >= dl.prob_down else Side.SELL
         bars = list(self.bars.get(sym, ()))
+        side = Side.BUY if not bars or bars[-1].close >= bars[-1].open else Side.SELL
         atr_est = (bars[-1].high - bars[-1].low) * 1.5 if bars else spec.point * 120
         atr_est = max(atr_est, spec.point * 40)
         entry = tick.ask if side == Side.BUY else tick.bid
@@ -2120,7 +2078,7 @@ class TradingOrchestrator:
             strategy_id="liquidity_sweep",
             regime=self.regimes.get(sym, MarketRegime.RANGING),
             ml_confidence=0.72,
-            dl_confidence=max(dl.prob_up, dl.prob_down, 0.65),
+            dl_confidence=0.0,
             bandit_weight=0.25,
             spread_at_entry=tick.spread_points,
         )
@@ -2159,7 +2117,6 @@ class TradingOrchestrator:
                     "spread_points": tk.spread_points if tk else 0.0,
                     "spread_atr_pct": min(99.0, sp_atr_pct),
                     "regime": self.regimes.get(sym, MarketRegime.RANGING).value,
-                    "dl": self.dl_preds.get(sym, DLPrediction()).model_dump(),
                     "readiness": self.readiness.get(sym, 30),
                     "buy_pressure": self.buy_pressure.get(sym, 50),
                     "shield": self.shield_status.get(sym, "CLEAR"),

@@ -76,8 +76,8 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
     <div className="space-y-3">
       <div className="cockpit-card rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-bold">Brain Inspector (DL + ML)</h2>
-          <p className="text-xs text-[#8A9BB5]">NumPy 1D-CNN Sequence Net and Calibrated Meta-Labeler</p>
+          <h2 className="text-sm font-bold">Brain Inspector (ML)</h2>
+          <p className="text-xs text-[#8A9BB5]">Calibrated Meta-Labeler</p>
         </div>
         <select
           value={sym}
@@ -93,41 +93,9 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
         <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider">DL Pillar: NumPy 1D-CNN Sequence Net</h3>
-            <span className="px-2 py-0.5 rounded bg-[#06B6D4]/15 text-[#06B6D4] border border-[#06B6D4]/40 mono text-xs font-bold">
-              {data?.dl_trained ? `Val Acc ${Math.round((data.dl_val_acc || 0) * 100)}%` : 'WARMUP'}
-            </span>
-          </div>
-          <div className="grid grid-cols-4 gap-2 mono text-xs text-center">
-            <div className="p-2.5 rounded cockpit-sub">
-              <div className="font-sans text-[#8A9BB5]">P(Down)</div>
-              <div className="text-sm font-bold text-[#EF4444] mt-0.5">{Math.round((data?.dl_prediction?.prob_down ?? 0.33) * 100)}%</div>
-            </div>
-            <div className="p-2.5 rounded cockpit-sub">
-              <div className="font-sans text-[#8A9BB5]">P(Flat)</div>
-              <div className="text-sm font-bold mt-0.5">{Math.round((data?.dl_prediction?.prob_flat ?? 0.34) * 100)}%</div>
-            </div>
-            <div className="p-2.5 rounded cockpit-sub">
-              <div className="font-sans text-[#8A9BB5]">P(Up)</div>
-              <div className="text-sm font-bold text-[#10B981] mt-0.5">{Math.round((data?.dl_prediction?.prob_up ?? 0.33) * 100)}%</div>
-            </div>
-            <div className="p-2.5 rounded cockpit-sub">
-              <div className="font-sans text-[#8A9BB5]">Vol Exp</div>
-              <div className="text-sm font-bold text-[#06B6D4] mt-0.5">{Math.round((data?.dl_prediction?.vol_expansion ?? 0.5) * 100)}%</div>
-            </div>
-          </div>
-          <div className="p-3 rounded cockpit-sub text-xs text-[#8A9BB5] leading-relaxed">
-            Strictly causal 1D-CNN encoder (32 closed M1 bars × 8 microstructure channels) with dilated residual block, AdamW cosine schedule, and sub-millisecond CPU inference. Output feeds directly into the calibrated ML Meta-Labeler.
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-        <div className="xl:col-span-12 cockpit-card rounded-lg p-3.5 space-y-3">
-          <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider">ML Pillar: Calibrated HistGradientBoosting</h3>
             <span className="mono text-xs text-[#8A9BB5]">
-              Brier: <b className="text-white">{data?.ml_diagnostics?.brier_score ?? '0.25'}</b> • Cutoff: <b className="text-[#F59E0B]">{data?.ml_min_probability ?? 0.56}</b>
+              Brier: <b className="text-white">{data?.ml_diagnostics?.trained ? data.ml_diagnostics.brier_score : '—'}</b> • Cutoff: <b className="text-[#F59E0B]">{data?.ml_min_probability ?? 0.56}</b>
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

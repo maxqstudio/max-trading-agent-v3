@@ -206,8 +206,8 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     assert not dry_snapshots.exists()
     assert "Scientist Overfitting & Calibration Audit Report" in dry_report
     assert "Data Coverage" in dry_report
-    assert "Pillar 1 — 1D-CNN (DL)" in dry_report
-    assert "Pillar 2 — Calibrated ML Meta-Labeler" in dry_report
+    assert "1D-CNN" not in dry_report
+    assert "Calibrated ML Meta-Labeler" in dry_report
     assert "Unseen OOS Backtest Audit" in dry_report
     assert "Diagnosis Risiko Overfitting" in dry_report
 
@@ -228,9 +228,6 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     assert not (live_snapshots / "dl_champion.npz").exists()
     assert not (live_snapshots / "ml_champion.pkl").exists()
     for field in (
-        "Train loss",
-        "Val loss",
-        "Val acc",
         "Unseen OOS",
         "Brier score",
         "Calibration Curve",
@@ -366,7 +363,7 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert database_dump() == before_dry_run
         payload = run_dry.json()
         assert payload["status"] == "completed"
-        assert payload["audit"]["dl"]["saved"] is False
+        assert "dl" not in payload["audit"]
         assert payload["audit"]["ml"]["saved"] is False
         assert not (tmp_path / "snaps" / "dl_champion.npz").exists()
         assert client.get("/api/research", headers=headers).json()["experiences"]["total"] == 0
@@ -387,7 +384,7 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
 
         st_after = client.get("/api/research", headers=headers).json()
         assert st_after["last_audit"] is not None
-        assert st_after["dl_champion"]["trained"] is False
+        assert "dl_champion" not in st_after
         assert st_after["ml_champion"]["trained"] is False
         assert st_after["experiences"]["with_features"] == 96
         assert run_save.json()["challenger_status"] == "REJECTED"
@@ -404,8 +401,9 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         staged = client.post("/api/research/run", headers=headers, json={"window_bars": 520}).json()
         assert staged["challenger_status"] == "SHADOWING"
         version = staged["challenger"]["version_id"]
-        assert (tmp_path / "snaps" / f"dl_{version}.npz").is_file()
-        assert orch.dl_net.trained is False
+        assert (tmp_path / "snaps" / f"ml_lite_{version}.pkl").is_file()
+        assert not (tmp_path / "snaps" / f"dl_{version}.npz").exists()
+        assert not hasattr(orch, 'dl_net')
         assert client.post("/api/evolution/approve", headers=headers).status_code == 400
 
         # 5. Verify GET /api/report returns KPIs, breakdowns, leaderboard & OOS benchmark

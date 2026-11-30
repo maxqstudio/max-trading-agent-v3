@@ -49,7 +49,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-bold">Champion vs Shadow Challenger — 4-Stage Anti-Overfit Gate</h2>
-            <p className="text-xs text-[#8A9BB5]">Purged WFO + DL/ML Retrain → 1,000× Monte Carlo Stress → Live Shadow Arena → Operator Approval → Promote & Auto-Rollback</p>
+            <p className="text-xs text-[#8A9BB5]">Purged WFO + ML Retrain → 1,000× Monte Carlo Stress → Live Shadow Arena → Operator Approval → Promote & Auto-Rollback</p>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -79,7 +79,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
                   disabled={cand.status !== 'PENDING_APPROVAL'}
                   title={
                     cand.status === 'PENDING_APPROVAL'
-                      ? 'Promote this validated Challenger (config + DL/ML weights) to Champion'
+                      ? 'Promote this validated Challenger (config + ML weights) to Champion'
                       : `Must finish Live Shadow Arena first (${cand.shadow_trades} shadow trades so far)`
                   }
                   onClick={async () => {
@@ -141,7 +141,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
             </>
           ) : (
             <div className="p-4 rounded cockpit-sub text-xs text-[#8A9BB5]">
-              No active Challenger in Shadow Arena. Click <b>Run Evolution Cycle</b> to execute Purged WFO + DL/ML retrain.
+              No active Challenger in Shadow Arena. Click <b>Run Evolution Cycle</b> to execute Purged WFO + ML retrain.
             </div>
           )}
         </div>

@@ -15,3 +15,8 @@ Source: exact V2 baseline restored at aa760e9260ada235251c259781223bb8c4cfe74c. 
 - Normal positions retain the existing deterministic ProfitLock and staged targets. Legacy Hit & Run exits remain pending replacement by fixed brackets. Removed RL discretionary partial closes, immediate exits and secondary stop moves. Protection no longer depends on the legacy RL enable flag.
 - Risk sizing ignores the legacy bandit weight argument; historical journal fields remain readable. Replay uses configured Normal BE/trailing settings, not RL thresholds. WFO no longer searches retired RL thresholds.
 - Removed active RL/Bandit diagnostics from the existing Brain and Cockpit UI. Historical exit trace remains readable in Forensics. Standalone historical RL research modules, scripts and isolated tests are retained for now; not part of the live orchestration or active WFO. CNN, adaptive style/filter/tuner and joint ML migration remain unfinished. No demo/live activation or deployment.
+
+## Step 3 — retire active CNN
+
+- Removed CNN inference, WFO training, runtime initialization and model persistence. Existing ML gate and UI remain. Legacy vector slots 20–23 are constant zero in the active replay/live path to retain database width; no CNN probabilities are inferred. A distinct feature schema excludes old V2 experiences and versioned ml_lite snapshots prevent reuse of incompatible V2 weights. Old files and rows are preserved, not migrated automatically.
+- Isolated CNN module/tests and historical RL research remain temporarily. ML-only training, audit and promotion/rollback use existing V2 infrastructure. The shared style-aware ML/Fixed Hit & Run migration is still pending. Do not enable demo/live trading yet.

@@ -92,7 +92,7 @@ def _train(args: argparse.Namespace) -> str:
             snapshots = await db.list_snapshots()
             active = next((snapshot for snapshot in snapshots if snapshot.status == "ACTIVE"), None)
             if active is not None:
-                orchestrator.dl_net, orchestrator.ml_labeler = orchestrator._read_version_models(active.version_id)
+                orchestrator.ml_labeler = orchestrator._read_version_models(active.version_id)
             return await orchestrator.run_evolution_cycle(
                 window_bars=window_bars, research=True, dry_run=True, persist_audit=False,
             )
@@ -112,7 +112,7 @@ def _train(args: argparse.Namespace) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Offline DL (1D-CNN) + Calibrated ML Meta-Labeler pre-training & Scientist OOS Audit."
+        description="Offline Calibrated ML Meta-Labeler pre-training & Scientist OOS Audit."
     )
     parser.add_argument("--db", default="data/max_agent.db", help="Path to SQLite database (default: data/max_agent.db)")
     parser.add_argument("--snapshots-dir", default="data/snapshots", help="Directory to read Champion baselines")
