@@ -611,7 +611,11 @@ class TradingOrchestrator:
         prev_day = prev_day_range(all_bars)
         mkt = {"prev_day": prev_day, "htf_m15": htf[0], "htf_h1": htf[1]}
 
-        self._evaluate_shared_preview(sym, all_bars, spec, tick, now_sec, htf, ichi_m15, prev_day)
+        try:
+            self._evaluate_shared_preview(sym, all_bars, spec, tick, now_sec, htf, ichi_m15, prev_day)
+        except Exception:
+            logging.getLogger(__name__).exception("Shared preview rejected invalid runtime input")
+            self._set_shared_preview(sym, "PREVIEW_INPUT_FAILED")
 
         signals = self.suite.scan_all(sym, bar_list, assess.indicators, assess.regime, context=mkt)
 
