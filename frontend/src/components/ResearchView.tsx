@@ -59,6 +59,14 @@ interface AuditPayload {
     artifact_saved: boolean;
     validation: SharedReturnMetrics | null;
     gate: SharedReturnMetrics | null;
+    portfolio?: {
+      status: string;
+      report_id: string;
+      persisted: boolean;
+      checks: Record<string, boolean>;
+      books: Record<string, { net_money: number; realized_money: number; closed_trades: number; open_positions: number; max_drawdown_pct: number; max_positions: number; max_margin_proxy_money: number; data_gaps_with_exposure: number }>;
+      limitations: string[];
+    } | null;
   } | null;
   generated_utc: string;
   window_bars: number;
@@ -116,6 +124,7 @@ const phaseLabels: Record<string, string> = {
   replaying: 'Replaying historical bars...',
   paired_replay: 'Building paired Normal / Hit & Run dataset...',
   shared_return_training: 'Training shared expected-return model...',
+  portfolio_replay: 'Replaying final-holdout portfolios...',
   training_and_validation: 'Training & validating...',
   saving_results: 'Saving audit results...',
 };
@@ -493,6 +502,28 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
                 );
               })}
               <p className="text-[#8A9BB5]">{audit.shared_return.artifact_saved ? 'Research snapshot saved.' : 'No research snapshot saved.'} Not active in MT5. Opportunity-level results, not portfolio performance.</p>
+            </div>
+          )}
+
+          {audit.shared_return?.portfolio && (
+            <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+              <h3 className="font-bold uppercase tracking-wider">Portfolio replay — final holdout</h3>
+              <p className="mono">{human(audit.shared_return.portfolio.status)} · Research only</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left mono">
+                  <thead className="text-[#8A9BB5]"><tr><th>Policy</th><th>Net</th><th>Max DD</th><th>Closed / Open</th><th>Margin proxy</th></tr></thead>
+                  <tbody>
+                    {Object.entries(audit.shared_return.portfolio.books).map(([name, b]) => (
+                      <tr key={name}><td className="py-1">{human(name)}</td><td>{fmt(b.net_money, 2)}</td><td>{fmt(b.max_drawdown_pct, 2)}%</td><td>{b.closed_trades} / {b.open_positions}</td><td>{fmt(b.max_margin_proxy_money, 2)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {Object.entries(audit.shared_return.portfolio.checks).map(([name, ok]) => (
+                <p key={name} className={ok ? 'text-[#6EE7B7]' : 'text-[#F59E0B]'}>{human(name)}: {ok ? 'PASS' : 'FAIL'}</p>
+              ))}
+              <p className="text-[#8A9BB5]">Hypothetical margin proxy, not actual MT5 margin. No execution authority.</p>
+              <p className="mono text-[10px] text-[#8A9BB5] break-all">{audit.shared_return.portfolio.report_id}</p>
             </div>
           )}
 

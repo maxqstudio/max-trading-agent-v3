@@ -332,68 +332,82 @@ class CausalBacktester:
         return FixedHitRunPlan(float(entry), float(sl), float(tp), float(volume),
                                float(risk_ticks * tick), float(volume * loss_per_lot))
 
-    def _paired_outcome(self, bars, start, sig, plan, spec, config, commission, slip_points, style, cutoff):
-        """Independent hypothetical position. Missing observations or unfinished bracket censor the label."""
+    def _position_bar(self, pos, bar, spread, spec, config, commission, slip_points):
+        """Advance one observed M1 bar. Used by labels and portfolio; no future read."""
+        sig, plan, style = pos["signal"], pos["plan"], pos["style"]
         sign = 1 if sig.side == Side.BUY else -1
-        sl, tp, entry = plan.sl, plan.tp, plan.entry
+        sl, tp, entry = pos["sl"], plan.tp, plan.entry
         slip = slip_points * spec.point
-        peak = mae = 0.0
+        if not all(math.isfinite(v) for v in (bar.open, bar.high, bar.low, bar.close, spread)) or spread < 0:
+            raise ValueError("Invalid bar or spread")
+        if not 0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high:
+            raise ValueError("Invalid OHLC")
+        shift = spread if sign == -1 else 0.0
+        opening, high, low, close = (v + shift for v in (bar.open, bar.high, bar.low, bar.close))
+        adverse, favorable = (low, high) if sign == 1 else (high, low)
         reason = None
-        ex = config.exits
-        lock = ProfitLock(ex.be_at_r, ex.be_offset_r, ex.trail_start_r, ex.trail_dist_r)
-        max_bars = max(1, config.paper.max_hold_min)
-        # Fixed positions never time-exit. Bounded research observation is censoring, not an exit.
-        for j in range(start, min(len(bars), start + max_bars)):
+        pos["held"] += 1
+        if sign * (opening - sl) <= 0:
+            exit_px, reason = opening - sign * slip, "SL" if sl == plan.sl else "LOCK"
+        elif sign * (opening - tp) >= 0:
+            exit_px, reason = tp - sign * slip, "TP"
+        elif sign * (adverse - sl) <= 0:
+            exit_px, reason = sl - sign * slip, "SL" if sl == plan.sl else "LOCK"
+        elif sign * (favorable - tp) >= 0:
+            exit_px, reason = tp - sign * slip, "TP"
+        elif style == "normal" and pos["held"] >= max(1, config.paper.max_hold_min):
+            exit_px, reason = close - sign * slip, "TIME_EXPIRY"
+        if reason:
+            return self._position_close(pos, exit_px, reason, bar.timestamp + 60 - self.server_offset_sec,
+                                        spec, commission)
+        if style == "normal":
+            pos["peak"] = max(pos["peak"], sign * (favorable - entry) / plan.risk_dist)
+            ex = config.exits
+            lock = ProfitLock(ex.be_at_r, ex.be_offset_r, ex.trail_start_r, ex.trail_dist_r)
+            comm_px = commission * spec.tick_size / spec.tick_value
+            action, candidate = evaluate(lock, side=sig.side, entry=entry, risk=plan.risk_dist,
+                                          price=close, peak_r=pos["peak"], sl=sl,
+                                          spread_px=spread, commission_px=comm_px)
+            stages = [v for v in (getattr(sig, "tp_stages", None) or []) if min(entry, tp) < v < max(entry, tp)]
+            staged = stage_stop(side=sig.side, entry=entry, stages=stages,
+                                peak_price=entry + sign * pos["peak"] * plan.risk_dist,
+                                sl=candidate if action == "MOVE_SL" else sl, cost_px=spread + comm_px)
+            if staged is not None:
+                candidate, action = staged, "MOVE_SL"
+            if action == "MOVE_SL":
+                minimum = max(spec.stops_level, spec.freeze_level) * spec.point
+                boundary = close - sign * max(minimum, spec.tick_size)
+                candidate = min(candidate, boundary) if sign == 1 else max(candidate, boundary)
+                tick = Decimal(str(spec.tick_size))
+                candidate = float((Decimal(str(candidate)) / tick).to_integral_value(
+                    rounding=ROUND_FLOOR if sign == 1 else ROUND_CEILING) * tick)
+                if sign * (candidate - sl) > 0:
+                    pos["sl"] = candidate
+        return None
+
+    @staticmethod
+    def _position_close(pos, exit_px, reason, close_time, spec, commission):
+        plan = pos["plan"]
+        sign = 1 if pos["signal"].side == Side.BUY else -1
+        money = sign * (exit_px - plan.entry) / spec.tick_size * spec.tick_value * plan.volume - commission * plan.volume
+        return {"close_time_utc": close_time, "exit_price": round(exit_px, spec.digits),
+                "exit_reason": reason, "net_money": round(money, 8),
+                "net_r": round(money / plan.estimated_loss, 8)}
+
+    def _paired_outcome(self, bars, start, sig, plan, spec, config, commission, slip_points, style, cutoff):
+        """Incomplete fixed brackets are censored for learning, never labelled as time exits."""
+        pos = {"signal": sig, "plan": plan, "style": style, "sl": plan.sl, "peak": 0., "held": 0}
+        for j in range(start, min(len(bars), start + max(1, config.paper.max_hold_min))):
             b, prev = bars[j], bars[j - 1]
             if b.timestamp != prev.timestamp + 60 or b.timestamp + 60 - self.server_offset_sec >= cutoff:
                 return None
-            spread = prev.spread_points * spec.point
-            if not all(math.isfinite(v) for v in (b.open, b.high, b.low, b.close, spread)) or spread < 0:
+            try:
+                outcome = self._position_bar(pos, b, prev.spread_points * spec.point,
+                                              spec, config, commission, slip_points)
+            except ValueError:
                 return None
-            if not 0 < b.low <= min(b.open, b.close) <= max(b.open, b.close) <= b.high:
-                return None
-            shift = spread if sign == -1 else 0.0
-            opening, high, low, close = (v + shift for v in (b.open, b.high, b.low, b.close))
-            adverse, favorable = (low, high) if sign == 1 else (high, low)
-            # Gap stop at first observed open; TP is capped at the bracket, never rewarded for gaps.
-            if sign * (opening - sl) <= 0:
-                exit_px, reason = opening - sign * slip, "SL" if sl == plan.sl else "LOCK"
-            elif sign * (opening - tp) >= 0:
-                exit_px, reason = tp - sign * slip, "TP"
-            elif sign * (adverse - sl) <= 0:
-                exit_px, reason = sl - sign * slip, "SL" if sl == plan.sl else "LOCK"
-            elif sign * (favorable - tp) >= 0:
-                exit_px, reason = tp - sign * slip, "TP"
-            elif style == "normal" and j == start + max_bars - 1:
-                exit_px, reason = close - sign * slip, "TIME_EXPIRY"
-            if reason:
-                money = sign * (exit_px - entry) / spec.tick_size * spec.tick_value * plan.volume - commission * plan.volume
-                return {"close_time_utc": b.timestamp + 60 - self.server_offset_sec,
-                        "exit_price": round(exit_px, spec.digits), "exit_reason": reason,
-                        "net_money": round(money, 8), "net_r": round(money / plan.estimated_loss, 8)}
-            # Update Normal only after the full bar; changes become active on the next bar.
-            if style == "normal":
-                peak = max(peak, sign * (favorable - entry) / plan.risk_dist)
-                comm_px = commission * spec.tick_size / spec.tick_value
-                action, candidate = evaluate(lock, side=sig.side, entry=entry, risk=plan.risk_dist,
-                                              price=close, peak_r=peak, sl=sl, spread_px=spread, commission_px=comm_px)
-                stages = [v for v in (getattr(sig, "tp_stages", None) or []) if min(entry, tp) < v < max(entry, tp)]
-                staged = stage_stop(side=sig.side, entry=entry, stages=stages,
-                                    peak_price=entry + sign * peak * plan.risk_dist,
-                                    sl=candidate if action == "MOVE_SL" else sl, cost_px=spread + comm_px)
-                if staged is not None:
-                    candidate = staged
-                    action = "MOVE_SL"
-                if action == "MOVE_SL":
-                    # No new stop beyond the known close or inside the broker freeze/stop distance.
-                    minimum = max(spec.stops_level, spec.freeze_level) * spec.point
-                    boundary = close - sign * max(minimum, spec.tick_size)
-                    candidate = min(candidate, boundary) if sign == 1 else max(candidate, boundary)
-                    tick = Decimal(str(spec.tick_size))
-                    candidate = float((Decimal(str(candidate)) / tick).to_integral_value(
-                        rounding=ROUND_FLOOR if sign == 1 else ROUND_CEILING) * tick)
-                    if sign * (candidate - sl) > 0:
-                        sl = candidate
+            if outcome is not None:
+                return outcome
         return None
 
     def style_candidates(self, sig, atr, base_features, bid, ask, spread, spec, config, comm, slip_points):

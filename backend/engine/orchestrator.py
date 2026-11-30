@@ -1741,10 +1741,30 @@ class TradingOrchestrator:
                     shared_model, shared_report = await self._training_compute(
                         train_shared_return, paired, validation, gate_data,
                     )
+                    shared_report["portfolio"] = None
+                    if shared_model.trained:
+                        from backend.evolution.portfolio import run_portfolio
+                        self.training_phase = "portfolio_replay"
+                        portfolio = await self._training_compute(
+                            run_portfolio, self.optimizer.backtester, bars_map, config,
+                            self.specs.copy(), shared_model, start_utc=validation_end + embargo,
+                            cutoff_utc=gate_end,
+                        )
+                        # Keep full replay ledger in the existing immutable dataset store.
+                        if not dry_run:
+                            await self.db.save_learning_dataset({**portfolio, "dataset_id": portfolio["report_id"]})
+                        shared_report["portfolio"] = {
+                            **{k: v for k, v in portfolio.items() if k != "books"},
+                            "books": {name: {k: v for k, v in book.items() if k != "trade_log"}
+                                      for name, book in portfolio["books"].items()},
+                            "persisted": not dry_run,
+                        }
                     if not dry_run:
                         for dataset in (validation, gate_data):
                             await self.db.save_learning_dataset(dataset)
-                        if shared_report["status"] == "RESEARCH_PASS":
+                        if (shared_report["status"] == "RESEARCH_PASS"
+                                and shared_report["portfolio"] is not None
+                                and shared_report["portfolio"]["status"] == "PORTFOLIO_RESEARCH_PASS"):
                             from backend.evolution.experience_integrity import fingerprint
                             artifact_id = fingerprint(shared_report["dataset_ids"])
                             await self._training_compute(shared_model.save_research,
@@ -1856,6 +1876,19 @@ class TradingOrchestrator:
                                 f"{policy['mean_net_money_per_opportunity']:.4f}; "
                                 f"Normal / Hit & Run / No Trade = {policy['normal']} / {policy['hitrun']} / {policy['no_trade']}\n"
                             )
+                if shared_report is not None and shared_report.get("portfolio"):
+                    p = shared_report["portfolio"]
+                    audit["markdown_report"] += (
+                        "\n## Portfolio replay — final holdout (research only)\n\n"
+                        f"- Status: {p['status']}\n"
+                        f"- Report: {p['report_id']}\n"
+                        "- Margin is a fixed hypothetical proxy, not broker margin.\n"
+                    )
+                    for name, book in p["books"].items():
+                        audit["markdown_report"] += (
+                            f"- {name}: net {book['net_money']:.4f}; closed {book['closed_trades']}; "
+                            f"open {book['open_positions']}; max DD {book['max_drawdown_pct']:.3f}%\n"
+                        )
                 if persist_audit:
                     if not dry_run:
                         await self.db.set_kv("last_research_audit", audit, utc_now_ms())
