@@ -2601,6 +2601,8 @@ class TradingOrchestrator:
             return reason
         if self.config.app.trading_mode == TradingMode.MT5_LIVE or not self.account.is_demo:
             return "V3_PORTFOLIO_VALIDATION_REQUIRED"
+        if self.config.app.trading_mode == TradingMode.MT5_DEMO and self.account.margin_mode != "HEDGING":
+            return "V3_ACCOUNT_MARGIN_MODE_UNSUPPORTED"
         return None
 
     def release_kill_switch(self) -> None:

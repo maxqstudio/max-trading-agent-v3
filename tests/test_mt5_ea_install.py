@@ -52,9 +52,9 @@ def test_install_finds_metaeditor_from_origin_and_compiles(tmp_path):
     res = mt5_ea.ensure_ea(TOKEN, appdata=tmp_path / "AppData", runner=fake_compiler(calls), verbose=False)
     assert len(res) == 1 and res[0].action == "installed" and res[0].compiled
     assert calls and calls[0][0] == str(install / "MetaEditor64.exe")
-    code = (term / "MQL5" / "Experts" / "MaxTradingBridge.mq5").read_text(encoding="utf-8")
+    code = (term / "MQL5" / "Experts" / f"{mt5_ea.EA_NAME}.mq5").read_text(encoding="utf-8")
     assert TOKEN in code
-    assert TOKEN in (term / "MQL5" / "Presets" / "MaxTradingBridge_Demo.set").read_text(encoding="utf-8")
+    assert TOKEN in (term / "MQL5" / "Presets" / f"{mt5_ea.EA_NAME}_Demo.set").read_text(encoding="utf-8")
 
 
 def test_second_run_is_noop_and_old_version_is_backed_up(tmp_path):
@@ -63,17 +63,17 @@ def test_second_run_is_noop_and_old_version_is_backed_up(tmp_path):
     (install / "MetaEditor64.exe").write_bytes(b"")
     term = make_terminal(tmp_path / "AppData", install=install)
     experts = term / "MQL5" / "Experts"
-    (experts / "MaxTradingBridge.mq5").write_text("// old version", encoding="utf-8")
-    (experts / "MaxTradingBridge.ex5").write_bytes(b"OLD")
+    (experts / f"{mt5_ea.EA_NAME}.mq5").write_text("// old version", encoding="utf-8")
+    (experts / f"{mt5_ea.EA_NAME}.ex5").write_bytes(b"OLD")
     calls = []
     run = fake_compiler(calls)
     first = mt5_ea.ensure_ea(TOKEN, appdata=tmp_path / "AppData", runner=run, verbose=False)
     assert first[0].action == "updated"
-    assert (experts / "MaxTradingBridge.mq5.bak").read_text(encoding="utf-8") == "// old version"
-    assert (experts / "MaxTradingBridge.ex5.bak").read_bytes() == b"OLD"
+    assert (experts / f"{mt5_ea.EA_NAME}.mq5.bak").read_text(encoding="utf-8") == "// old version"
+    assert (experts / f"{mt5_ea.EA_NAME}.ex5.bak").read_bytes() == b"OLD"
     # make sure the ex5 is not older than the source (filesystem timestamp granularity)
-    src = experts / "MaxTradingBridge.mq5"
-    os.utime(experts / "MaxTradingBridge.ex5", (src.stat().st_mtime + 1, src.stat().st_mtime + 1))
+    src = experts / f"{mt5_ea.EA_NAME}.mq5"
+    os.utime(experts / f"{mt5_ea.EA_NAME}.ex5", (src.stat().st_mtime + 1, src.stat().st_mtime + 1))
     second = mt5_ea.ensure_ea(TOKEN, appdata=tmp_path / "AppData", runner=run, verbose=False)
     assert second[0].action == "up_to_date"
     assert len(calls) == 1
@@ -84,7 +84,7 @@ def test_token_change_triggers_reinstall(tmp_path):
     mt5_ea.ensure_ea(TOKEN, appdata=tmp_path / "AppData", runner=fake_compiler([]), verbose=False)
     res = mt5_ea.ensure_ea("u" * 30, appdata=tmp_path / "AppData", runner=fake_compiler([]), verbose=False)
     assert res[0].action == "updated"
-    assert "u" * 30 in (term / "MQL5" / "Experts" / "MaxTradingBridge.mq5").read_text(encoding="utf-8")
+    assert "u" * 30 in (term / "MQL5" / "Experts" / f"{mt5_ea.EA_NAME}.mq5").read_text(encoding="utf-8")
 
 
 def test_without_metaeditor_still_copies_and_explains(tmp_path, monkeypatch):
@@ -92,7 +92,7 @@ def test_without_metaeditor_still_copies_and_explains(tmp_path, monkeypatch):
     term = make_terminal(tmp_path / "AppData")
     res = mt5_ea.ensure_ea(TOKEN, appdata=tmp_path / "AppData", verbose=False)
     assert res[0].compiled is None and "Compile" in res[0].notes[0]
-    assert (term / "MQL5" / "Experts" / "MaxTradingBridge.mq5").exists()
+    assert (term / "MQL5" / "Experts" / f"{mt5_ea.EA_NAME}.mq5").exists()
 
 
 @pytest.mark.parametrize("token", ["", "short"])
@@ -107,7 +107,7 @@ def test_no_mt5_installed(tmp_path):
 
 def test_compile_errors_are_reported(tmp_path):
     term = make_terminal(tmp_path / "AppData")
-    target = term / "MQL5" / "Experts" / "MaxTradingBridge.mq5"
+    target = term / "MQL5" / "Experts" / f"{mt5_ea.EA_NAME}.mq5"
     target.write_text("x", encoding="utf-8")
 
     def bad(cmd, check=False, timeout=None):

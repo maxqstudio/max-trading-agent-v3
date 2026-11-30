@@ -75,7 +75,7 @@ export default function App() {
     ? (state?.positions || []).reduce((acc, p) => acc + p.profit, 0)
     : normalPaperPositions.reduce((acc, p) => acc + p.profit, 0);
   const rawEaVer = state?.hard_guard?.ea_version;
-  const displayVersion = rawEaVer ? `v${rawEaVer.replace(/^v/i, '').replace(/\.0$/, '')}` : 'v2.2';
+  const displayVersion = rawEaVer ? `v${rawEaVer.replace(/^v/i, '').replace(/\.0$/, '')}` : 'v3.0';
 
   const filteredDecisions = (state?.decisions || []).filter(
     (d) => logFilter === 'ALL' || d.category === logFilter
@@ -116,7 +116,7 @@ export default function App() {
                   {displayVersion}
                 </span>
               </div>
-              <div className="text-xs text-[#8A9BB5] mt-0.5">MT5 trading robot</div>
+              <div className="text-xs text-[#8A9BB5] mt-0.5">V3 Lite · MT5 paper bridge</div>
             </div>
           </div>
 

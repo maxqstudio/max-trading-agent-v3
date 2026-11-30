@@ -1,7 +1,7 @@
 """Safe edits to the local `.env` from the dashboard Setup page.
 
 Only an allow-list of keys can be written (AI provider settings). Tokens, the bridge secret and
-ALLOW_LIVE_TRADING can never be changed from the browser. Writes are atomic and keep comments.
+Live trading and V3 credentials can never be changed from the browser. Writes are atomic and keep comments.
 """
 
 from __future__ import annotations
@@ -18,7 +18,10 @@ WRITABLE_KEYS: frozenset[str] = frozenset(
     | {f"{n.upper()}_{f}" for n in PRESETS for f in _PROVIDER_FIELDS}
 )
 NEVER_WRITABLE: frozenset[str] = frozenset(
-    {"ALLOW_LIVE_TRADING", "BRIDGE_AUTH_TOKEN", "CONTROL_API_TOKEN", "TELEGRAM_BOT_TOKEN"}
+    {
+        "ALLOW_LIVE_TRADING", "BRIDGE_AUTH_TOKEN", "CONTROL_API_TOKEN", "TELEGRAM_BOT_TOKEN",
+        "V3_ALLOW_LIVE_TRADING", "V3_BRIDGE_AUTH_TOKEN", "V3_CONTROL_API_TOKEN",
+    }
 )
 _BAD_VALUE = re.compile(r"[\r\n\x00\"'`$\\]")
 

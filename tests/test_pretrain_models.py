@@ -269,7 +269,10 @@ async def test_research_job_keeps_running_after_post_and_allows_bridge_sync(tmp_
             assert (await client.get("/api/research")).json()["running"] is True
             duplicate = await client.post("/api/research/run", json={"background": True})
             assert duplicate.json()["status"] == "already_running"
-            bridge = await client.post("/api/bridge/sync", json={"account": {}}, headers={"X-Bridge-Token": env.bridge_auth_token})
+            bridge = await client.post(
+                "/api/bridge/sync", json={"account": {}},
+                headers={"X-Bridge-Token": env.bridge_auth_token, "X-Bridge-Identity": "MaxTradingBridgeLiteV3"},
+            )
             assert bridge.status_code == 200
             finish.set()
             await asyncio.wait_for(orchestrator._research_task, timeout=2)

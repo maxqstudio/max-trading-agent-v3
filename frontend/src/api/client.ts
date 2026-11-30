@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LiveStateSnapshot } from '../types/trading';
 
-const TOKEN_KEY = 'mta2_control_token';
+const TOKEN_KEY = 'mta3_control_token';
 
-// start_all.bat opens the dashboard as http://127.0.0.1:8765/#token=... so nobody has to paste it.
+// start_all.bat opens the dashboard as http://127.0.0.1:8766/#token=... so nobody has to paste it.
 // The fragment never reaches the server; it is saved here and removed from the address bar.
 (function takeTokenFromUrl() {
   try {
@@ -20,7 +20,7 @@ const TOKEN_KEY = 'mta2_control_token';
 let promptOpen = false;
 let lastPromptMs = 0;
 
-// CONTROL_API_TOKEN from your .env. Kept only in this browser's localStorage.
+// V3_CONTROL_API_TOKEN from the local V3 .env. Kept only in this browser's localStorage.
 export function getControlToken(): string {
   try {
     return localStorage.getItem(TOKEN_KEY) || '';
@@ -35,7 +35,7 @@ function askForControlToken(): string {
   promptOpen = true;
   const t = (
     window.prompt(
-      'The dashboard needs CONTROL_API_TOKEN from the .env file.\n' +
+      'The dashboard needs V3_CONTROL_API_TOKEN from the local V3 .env file.\n' +
         'start_all.bat copied it to the clipboard: press Ctrl+V, then OK.',
     ) || ''
   ).trim();

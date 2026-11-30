@@ -57,7 +57,10 @@ def test_e2e_authenticated_bridge_simulation_evolution_and_kill_switch(tmp_path:
             r_unauth = client.post("/api/bridge/sync", json=sync_req.model_dump(mode="json"))
             assert r_unauth.status_code == 401
 
-            headers = {"X-Bridge-Token": "test_bridge_secret_token"}
+            headers = {
+                "X-Bridge-Token": "test_bridge_secret_token",
+                "X-Bridge-Identity": "MaxTradingBridgeLiteV3",
+            }
             for _ in range(10):
                 req = sim.step_and_build_sync(close_bar_every=2)
                 r_ok = client.post("/api/bridge/sync", headers=headers, json=req.model_dump(mode="json"))

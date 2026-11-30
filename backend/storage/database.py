@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -144,10 +147,45 @@ CREATE INDEX IF NOT EXISTS idx_exp_ts ON experiences(open_time DESC);
 """
 
 
+def copy_legacy_v3_database(source_path: str | Path, target_path: str | Path) -> bool:
+    """Copy a V3 legacy DB into its isolated filename without changing or deleting the source."""
+    source = Path(source_path).resolve()
+    target = Path(target_path).resolve()
+    if source == target:
+        raise ValueError("Legacy source and V3 target must be separate files")
+    if target.exists() or not source.is_file():
+        return False
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".copy", dir=target.parent)
+    os.close(handle)
+    temporary = Path(tmp_name)
+    source_db = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True, timeout=5.0)
+    target_db = sqlite3.connect(str(temporary), timeout=5.0)
+    try:
+        source_db.backup(target_db)
+        check = target_db.execute("PRAGMA quick_check").fetchone()
+        if not check or check[0] != "ok":
+            raise RuntimeError("Legacy database copy failed SQLite integrity check")
+        target_db.commit()
+    finally:
+        target_db.close()
+        source_db.close()
+
+    try:
+        # A same-volume hard link creates the target atomically and refuses to replace an existing DB.
+        os.link(temporary, target)
+        return True
+    except FileExistsError:
+        return False
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class Database:
     """Async SQLite WAL repository for high-frequency M1-M5 telemetry & evolution audit."""
 
-    def __init__(self, db_path: str | Path = "data/max_agent.db") -> None:
+    def __init__(self, db_path: str | Path = "data/max_agent_lite_v3.db") -> None:
         self.db_path = Path(db_path)
         self._conn: aiosqlite.Connection | None = None
 
@@ -155,6 +193,14 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(str(self.db_path))
         self._conn.row_factory = aiosqlite.Row
+        app_id = int((await (await self._conn.execute("PRAGMA application_id")).fetchone())[0])
+        expected_app_id = 0x4D544133  # ASCII "MTA3", distinguishes this database from V2.
+        if app_id not in (0, expected_app_id):
+            await self._conn.close()
+            self._conn = None
+            raise RuntimeError("Database belongs to a different application identity; refusing to open it")
+        if app_id == 0:
+            await self._conn.execute(f"PRAGMA application_id={expected_app_id}")
         await self._conn.executescript(SCHEMA_SQL)
         columns = {r[1] for r in await (await self._conn.execute("PRAGMA table_info(experiences)")).fetchall()}
         for name, default in (("opportunity_id", ""), ("feature_schema", "legacy_unknown"),

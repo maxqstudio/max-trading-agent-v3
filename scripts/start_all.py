@@ -1,8 +1,8 @@
 """One click: check/repair the install, set up the AI key if needed, start the bot, open the dashboard.
 
 Run via start_all.bat (Windows) or `python scripts/start_all.py`.
-Safe by default: the bot starts in paper trading (SHADOW_ONLY) or the simulator; real money
-stays impossible unless ALLOW_LIVE_TRADING=true is set in .env by hand.
+Safe by default: the bot starts in paper trading (SHADOW_ONLY) or the simulator. V3 bridge,
+control credentials, database, snapshots, kill switch and API port are isolated from V2.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -23,7 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import setup_all  # noqa: E402  (stdlib-only helpers: .env tokens, frontend build, EA deploy)
 
 ENV_FILE = ROOT / ".env"
-URL = "http://127.0.0.1:8765"
+URL = "http://127.0.0.1:8766"
 
 
 def venv_python() -> Path:
@@ -64,7 +65,7 @@ def ensure_mt5_ea() -> None:
     try:
         import mt5_ea
 
-        mt5_ea.ensure_ea(env_value("BRIDGE_AUTH_TOKEN"))
+        mt5_ea.ensure_ea(env_value("V3_BRIDGE_AUTH_TOKEN"))
     except Exception as exc:  # noqa: BLE001 - never block startup on the EA install
         print(f"  [WARN] MT5 EA was not installed automatically ({type(exc).__name__}). Run: python scripts/mt5_ea.py")
 
@@ -136,25 +137,38 @@ def already_set_up() -> bool:
     """True once a full run finished: venv, both tokens, dashboard build and a saved start mode."""
     return (
         venv_python().exists()
-        and len(env_value("BRIDGE_AUTH_TOKEN")) >= 24
-        and len(env_value("CONTROL_API_TOKEN")) >= 24
+        and len(env_value("V3_BRIDGE_AUTH_TOKEN")) >= 24
+        and len(env_value("V3_CONTROL_API_TOKEN")) >= 24
         and (ROOT / "frontend" / "dist" / "index.html").exists()
-        and env_value("START_MODE") in ("sim", "mt5")
+        and env_value("V3_START_MODE") in ("sim", "mt5")
     )
 
 
+def v3_port_is_available() -> bool:
+    """Refuse duplicate or foreign services before installing the V3 EA."""
+    host = env_value("V3_API_HOST") or "127.0.0.1"
+    port = int(env_value("V3_API_PORT") or "8766")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((host, port))
+        return True
+    except OSError:
+        print("  [ERROR] V3 API port is already occupied; refusing startup and EA installation.")
+        return False
+
+
 def launch(py: Path, sim: bool) -> int:
-    live = env_value("ALLOW_LIVE_TRADING").lower() == "true"
-    token = env_value("CONTROL_API_TOKEN")
+    live = env_value("V3_ALLOW_LIVE_TRADING").lower() == "true"
+    token = env_value("V3_CONTROL_API_TOKEN")
     print("\n" + "-" * 64)
     print(f"  Mode        : {'SIMULATOR' if sim else 'MT5 BRIDGE (paper / SHADOW_ONLY until you change it in the dashboard)'}")
-    print(f"  Real money  : {'ALLOWED in .env (careful!)' if live else 'LOCKED (ALLOW_LIVE_TRADING=false)'}")
+    print(f"  Real money  : {'ALLOWED in V3 .env' if live else 'LOCKED (V3_ALLOW_LIVE_TRADING=false)'}")
     if token:
         copied = copy_to_clipboard(token)
-        where = "also copied to the clipboard" if copied else "full value in the .env file (CONTROL_API_TOKEN)"
+        where = "also copied to the clipboard" if copied else "full value in the .env file (V3_CONTROL_API_TOKEN)"
         print(f"  Token login : ...{token[-4:]} — sent to the dashboard automatically, {where}")
     if not sim:
-        print("  MT5         : EA 'MaxTradingBridge' installed automatically (token already filled in).")
+        print("  MT5         : EA 'MaxTradingBridgeLiteV3' installed (V3 token already filled in).")
         print("                In MT5: Tools > Options > Expert Advisors > allow WebRequest to " + URL)
         print("                then drag the EA onto an XAUUSD M1 chart and turn on Algo Trading.")
     print(f"  Dashboard   : {URL}   (close this window or press Ctrl+C to stop)")
@@ -189,7 +203,9 @@ def main() -> int:
         if not dashboard_is_current():
             print("  Dashboard changed, rebuilding...")
             ensure_dashboard()
-        sim = env_value("START_MODE") == "sim"
+        sim = env_value("V3_START_MODE") == "sim"
+        if not v3_port_is_available():
+            return 2
         if not sim:
             ensure_mt5_ea()
         return launch(py, sim)
@@ -203,8 +219,10 @@ def main() -> int:
     ensure_dashboard()
     step(4, total, "Choose mode")
     sim = choose_mode()
-    set_env_value("START_MODE", "sim" if sim else "mt5")
+    set_env_value("V3_START_MODE", "sim" if sim else "mt5")
     step(5, total, "Install the MetaTrader 5 EA")
+    if not v3_port_is_available():
+        return 2
     if sim:
         print("  Skipped (SIMULATOR mode)")
     else:

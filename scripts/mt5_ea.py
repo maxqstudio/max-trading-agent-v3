@@ -1,13 +1,13 @@
-"""Install the MaxTradingBridge EA into every MetaTrader 5 terminal on this PC, and compile it.
+"""Install the isolated V3 bridge EA into MetaTrader 5 terminals, and compile it.
 
 Used by setup_all.py and start_all.py, so the EA in MT5 is always the version in this repo.
 
 - Finds terminals under %APPDATA%\\MetaQuotes\\Terminal\\<id>\\MQL5\\Experts.
 - Finds MetaEditor through each terminal's origin.txt (works for broker builds such as
   "MONEX MetaTrader 5"), then falls back to Program Files.
-- The installed copy has BridgeAuthToken pre-filled from .env. The repo file stays secret-free.
+- The installed V3 copy has its independent bridge token pre-filled. The repo stays secret-free.
 - Does nothing when the installed copy is already current and compiled, so it is cheap to run
-  on every start. An older copy is kept as MaxTradingBridge.mq5.bak before it is replaced.
+  on every start. Only MaxTradingBridgeLiteV3 files are written; V2 filenames are untouched.
 """
 
 from __future__ import annotations
@@ -20,9 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EA_NAME = "MaxTradingBridge"
+EA_NAME = "MaxTradingBridgeLiteV3"
 MQL5_SRC = ROOT / "mql5" / f"{EA_NAME}.mq5"
-BRIDGE_URL = "http://127.0.0.1:8765/api/bridge/sync"
+BRIDGE_URL = "http://127.0.0.1:8766/api/bridge/sync"
 
 _TOKEN_LINE = re.compile(r'input string\s+BridgeAuthToken\s*=\s*"[^"]*";')
 
@@ -148,7 +148,7 @@ def install_into(term_dir: Path, code: str, token: str, metaeditor: Path | None,
 
     res = InstallResult(term_dir, action)
     if metaeditor is None:
-        res.notes.append("MetaEditor not found: open MaxTradingBridge.mq5 in MetaEditor and press Compile.")
+        res.notes.append("MetaEditor not found: open MaxTradingBridgeLiteV3.mq5 in MetaEditor and press Compile.")
         return res
     try:
         res.compiled, res.compile_summary = compile_ea(metaeditor, target, runner=runner)
@@ -166,7 +166,7 @@ def ensure_ea(token: str, appdata: Path | None = None, source: Path = MQL5_SRC, 
             print(msg)
 
     if len(token) < 24:
-        say("  [WARN] BRIDGE_AUTH_TOKEN missing from .env, EA not installed.")
+        say("  [WARN] V3_BRIDGE_AUTH_TOKEN missing from .env, EA not installed.")
         return []
     dirs = terminal_dirs(appdata)
     if not dirs:

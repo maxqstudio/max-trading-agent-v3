@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "max-trading-agent-v3"
 version = "3.0.0"
-description = "V2-derived MT5 scalping agent, Lite migration in progress"
+description = "Max Trading Agent V3 Lite with isolated MT5 paper bridge"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
