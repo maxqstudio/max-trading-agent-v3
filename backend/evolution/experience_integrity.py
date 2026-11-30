@@ -74,6 +74,8 @@ def select_training_rows(rows: list[dict], *, cutoff: int, limit: int) -> list[d
     """Deduplicate before per-source limits, including rows stored with older identities."""
     unique = {}
     for row in rows:
+        if row.get("exit_reason") == "MANUAL_OWNER_CLOSE":
+            continue
         if 0 < row["open_time"] <= row["close_time"] <= cutoff:
             canonical = canonical_outcome(row)
             unique.setdefault(canonical["exp_id"], canonical)
@@ -106,6 +108,9 @@ def build_dataset(rows: list[dict], *, cutoff: int, half_life: float, source_wei
     eligible = []
     rejected = Counter()
     for row in rows:
+        if row.get("exit_reason") == "MANUAL_OWNER_CLOSE":
+            rejected["human_exit_target_semantics"] += 1
+            continue
         if not 0 < row["open_time"] <= row["close_time"] <= cutoff:
             rejected["chronology"] += 1
             continue

@@ -282,7 +282,8 @@ class Database:
         rows = await cur.fetchall()
         return [dict(r) for r in rows]
 
-    async def save_trade(self, trade: TradeRecord, *, experience: tuple[Any, ...] | None = None) -> None:
+    async def save_trade(self, trade: TradeRecord, *, experience: tuple[Any, ...] | None = None,
+                         kv_updates: dict[str, Any] | None = None) -> None:
         if experience is None:
             await self._write_trade(self.conn, trade)
             await self.conn.commit()
@@ -291,6 +292,9 @@ class Database:
             await self._write_trade(conn, trade)
             await conn.execute(self._INSERT_EXPERIENCE, experience)
             await conn.execute("INSERT OR IGNORE INTO experience_lineage VALUES (?, ?)", (experience[0], experience[-1]))
+            for key, value in (kv_updates or {}).items():
+                await conn.execute("INSERT OR REPLACE INTO kv_state (key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+                                   (key, json.dumps(value), trade.close_time * 1000))
             await conn.commit()
 
     async def _write_trade(self, conn: aiosqlite.Connection, trade: TradeRecord) -> None:

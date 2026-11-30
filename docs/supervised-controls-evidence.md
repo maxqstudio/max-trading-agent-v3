@@ -63,3 +63,34 @@ UTC audit and per-market coverage diagnostics remain pending.
 Historical backfill, manual paper settlement, human counterfactual persistence,
 training eligibility, market-watch layout and diagnostics are still in progress.
 No profitability or autonomous exit improvement is claimed.
+
+## Phase C — paper execution controls
+
+Authenticated `/paper/close` settles one persistent position ID. `/paper/close-all`
+accepts the confirmed ID list and validates market/book/all scope. The confirmation
+list prevents a newly opened position from accidentally joining an earlier close-all
+request. Per-position results report closed, failed and skipped outcomes.
+
+Automatic exits and manual exits share settlement. A lifecycle lock serializes paper
+opening, closing, automatic tick exits and reset. Journal, Experience Hub record and
+the resulting paper account snapshot commit in one SQLite transaction. State changes
+only after that commit. Entry identity persists with the position; legacy positions
+receive a deterministic identity. Manual closes require a recent executable quote
+and symbol specifications, pay the existing commission/slippage policy, and record
+`MANUAL_OWNER_CLOSE`. Manual outcomes are excluded from original-policy training
+and the exit-style/filter learner statistics.
+
+Cockpit now provides individual Close and a Close All dialog with scope, count,
+affected books and floating P&L. The floating header explicitly sums all paper books;
+Shared ML book labels are explicit. Frontend build passed (1,598 modules).
+
+Validation: full suite **384 passed in 49.41s** before the last manual-label exclusion
+change; subsequent manual settlement/experience-integrity tests **28 passed**.
+Regression covers BUY/SELL executable pricing, commission/slippage, independent
+book accounting, restart recovery, concurrent duplicate/manual/SL settlement,
+persistence failure, stale quotes, authentication, close-all scope and partial failure.
+Browser interaction and responsive acceptance remain pending.
+
+Human immutable intervention snapshots, original-policy counterfactual tracking,
+human diagnostics and supervised ingestion are not yet implemented. This remains
+a development draft, not complete human-supervision acceptance.

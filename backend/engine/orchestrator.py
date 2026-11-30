@@ -8,7 +8,7 @@ import math
 import time
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
-from functools import partial
+from functools import partial, wraps
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,6 +66,14 @@ from backend.storage.database import Database
 from backend.strategies.registry import StrategySuite
 
 
+def paper_lifecycle(method):
+    @wraps(method)
+    async def serialized(self, *args, **kwargs):
+        async with self._paper_lifecycle_lock:
+            return await method(self, *args, **kwargs)
+    return serialized
+
+
 @dataclass
 class ShadowPosition:
     symbol: str
@@ -93,6 +101,7 @@ class ShadowPosition:
     tp_stages: list[float] = field(default_factory=list)  # staged targets before tp (Normal and No Veto books)
     entry_features: list[float] = field(default_factory=list)
     learning_context: dict = field(default_factory=dict)
+    position_id: str = field(default_factory=lambda: uuid4().hex)
 
 
 PAPER_VERSION = "PAPER"  # Normal book (kept for journal compatibility)
@@ -139,6 +148,7 @@ def _pos_to_dict(p: ShadowPosition) -> dict[str, Any]:
 def _pos_from_dict(d: dict[str, Any]) -> ShadowPosition | None:
     try:
         known = {k: v for k, v in d.items() if k in ShadowPosition.__dataclass_fields__}
+        known.setdefault("position_id", f"legacy-{d['symbol']}-{d['open_time']}")
         return ShadowPosition(**{**known, "side": Side(d["side"]), "regime": MarketRegime(d["regime"])})
     except (KeyError, TypeError, ValueError):
         return None
@@ -234,6 +244,7 @@ class TradingOrchestrator:
         self.ws_clients: set[Any] = set()
         self.alert_callback: Any | None = None
         self.evolution_running: bool = False
+        self._paper_lifecycle_lock = asyncio.Lock()
         self._champion_lock = asyncio.Lock()
         self.last_research_audit: dict[str, Any] | None = None
         self.last_shared_evolution: dict[str, Any] | None = None
@@ -1150,6 +1161,7 @@ class TradingOrchestrator:
             utc_now_ms(),
         )
 
+    @paper_lifecycle
     async def _open_paper_position(
         self, sym: str, sig: Any, risk_dec: Any, assess: Any, spec: SymbolSpec,
         ml_prob: float, dl_align: float, spread_pts: float,
@@ -1304,6 +1316,8 @@ class TradingOrchestrator:
                 continue
             trades = await self.db.list_trades(limit=20000, version_id=version)
             for t in sorted(trades, key=lambda t: t.close_time):
+                if t.exit_reason == "MANUAL_OWNER_CLOSE":
+                    continue
                 self.exit_selector.record(name, t.symbol, t.regime.value, t.pnl_r)
 
     def _mt5_exit_style(self, symbol: str, regime: MarketRegime) -> str:
@@ -1418,6 +1432,7 @@ class TradingOrchestrator:
         e = self.config.exits
         return ProfitLock(be_at_r=e.be_at_r, be_offset_r=e.be_offset_r, trail_start_r=e.trail_start_r, trail_dist_r=e.trail_dist_r)
 
+    @paper_lifecycle
     async def _update_paper_positions_on_tick(self, tk: TickSnapshot, now_sec: int) -> None:
         changed = False
         for name, book in self.paper_books.items():
@@ -1455,77 +1470,117 @@ class TradingOrchestrator:
             timed_out = exit_style == "normal" and now_sec - p.open_time >= self.config.paper.max_hold_min * 60
             if not (action == "CLOSE" or hit_sl or hit_tp or timed_out):
                 continue
-            # All paper books pay the same round-trip commission so every comparison is fair (including Net R).
-            exit_px = self._paper_exit_px(p, px)
-            if exit_style == "hitrun" and hit_tp and not hit_sl:
-                exit_px = min(exit_px, p.tp) if p.side == Side.BUY else max(exit_px, p.tp)
-            pnl = round(self._paper_money(p, exit_px) - self._net_take(p.symbol).commission_per_lot * p.volume, 2)
-            exit_r = ((exit_px - p.entry_price) if p.side == Side.BUY else (p.entry_price - exit_px)) / max(p.risk_dist, 1e-12)
-            net_r = round(exit_r - (comm_px / max(p.risk_dist, 1e-12)), 4)
             in_profit_stop = hit_sl and cur_r > 0
             reason = close_reason or (
-                "TP" if hit_tp else "TAKE" if action == "CLOSE" else "LOCK" if in_profit_stop
-                else "SL" if hit_sl else "TIME_EXPIRY"
+                "SL" if hit_sl and not in_profit_stop else "LOCK" if hit_sl
+                else "TP" if hit_tp else "TAKE" if action == "CLOSE" else "TIME_EXPIRY"
             )
-            trade = TradeRecord(
-                is_shadow=False,
-                version_id=PAPER_BOOKS[name],
-                trade_id=f"{PAPER_BOOKS[name]}-{p.symbol}-{p.open_time}",
-                symbol=p.symbol,
-                strategy_id=p.strategy_id,
-                regime=p.regime,
-                side=p.side,
-                volume=p.volume,
-                entry_price=p.entry_price,
-                exit_price=round(exit_px, spec.digits if spec else 5),
-                sl_price=p.sl,
-                tp_price=p.tp,
-                open_time=p.open_time,
-                close_time=now_sec,
-                pnl_money=pnl,
-                commission=-round(self._net_take(p.symbol).commission_per_lot * p.volume, 2),
-                slippage_points=self.paper_costs(p.symbol)["slippage_points"],
-                pnl_r=net_r,
-                mae_r=round(p.mae_r, 4),
-                mfe_r=round(p.mfe_r, 4),
-                spread_at_entry=p.spread_pts,
-                ml_confidence=p.ml_conf,
-                dl_confidence=p.dl_conf,
-                exit_reason=reason,
-            )
-            trade.learning_context = dict(p.learning_context)
-            style_snapshot = trade.learning_context.get("shared_style_experience", {})
-            if style_snapshot.get("feature_schema") == STYLE_FEATURE_SCHEMA:
-                planned_loss = float(style_snapshot.get("planned_loss", 0.0) or 0.0)
-                trade.learning_context["actual_close"] = {
-                    "close_time_utc": int(now_sec), "realized_net_money": float(pnl),
-                    "realized_net_r": float(pnl / planned_loss) if planned_loss > 0 else None,
-                    "commission": round(self._net_take(p.symbol).commission_per_lot * p.volume, 2),
-                    "spread_points": float(tk.spread_points),
-                    "slippage_points": float(self.paper_costs(p.symbol)["slippage_points"]),
-                    "mfe_r": float(p.mfe_r), "mae_r": float(p.mae_r), "exit_reason": reason,
-                }
-            await self.experiences.record(trade, source="PAPER", book=name, features=p.entry_features, journal=True)
-            self._paired_experience_cache_ms = 0
+            await self._settle_paper_position(name, p, tk, now_sec, reason, clamp_tp=hit_tp and not hit_sl)
             changed = True
-            book.positions.pop(tk.symbol, None)
-            book.equity = round(book.equity + pnl, 2)
-            self.exit_selector.record(name, p.symbol, p.regime.value, net_r)
-            if name == "raw":
-                await self._learn_from_unvetoed(p, net_r, pnl, now_sec)
-            await self._log_decision(
-                DecisionEvent(
-                    symbol=p.symbol,
-                    category="EXEC",
-                    tag=f"{PAPER_LABELS[name].upper()} {reason}",
-                    strategy_id=p.strategy_id,
-                    side=p.side.value,
-                    message=f"Paper {PAPER_LABELS[name]} {p.side.value} {p.volume} lot closed @ {px} ({net_r:+.2f}R, ${pnl:+.2f}). Equity ${book.equity:,.2f}",
-                    metadata={"pnl": pnl, "pnl_r": round(net_r, 3)},
-                )
-            )
         if changed:
             await self._save_paper()
+
+    def _paper_state_after_close(self, name, position, pnl):
+        return {
+            key: {"equity": round(book.equity + (pnl if key == name else 0), 2),
+                  "positions": [_pos_to_dict(p) for p in book.positions.values()
+                                if not (key == name and p is position)]}
+            for key, book in self.paper_books.items()
+        }
+
+    async def _settle_paper_position(self, name, p, tk, now_sec, reason, *, clamp_tp=False):
+        book = self.paper_books[name]
+        px = tk.bid if p.side == Side.BUY else tk.ask
+        spec = self.specs.get(p.symbol)
+        comm_px = self._commission_price(p.symbol, spec)
+        exit_style = self._paper_exit_style(name, p)
+        hit_tp, hit_sl = clamp_tp, False
+        # All paper books pay the same round-trip commission so every comparison is fair (including Net R).
+        exit_px = self._paper_exit_px(p, px)
+        if exit_style == "hitrun" and hit_tp and not hit_sl:
+            exit_px = min(exit_px, p.tp) if p.side == Side.BUY else max(exit_px, p.tp)
+        pnl = round(self._paper_money(p, exit_px) - self._net_take(p.symbol).commission_per_lot * p.volume, 2)
+        exit_r = ((exit_px - p.entry_price) if p.side == Side.BUY else (p.entry_price - exit_px)) / max(p.risk_dist, 1e-12)
+        net_r = round(exit_r - (comm_px / max(p.risk_dist, 1e-12)), 4)
+        trade = TradeRecord(
+            is_shadow=False,
+            version_id=PAPER_BOOKS[name],
+            trade_id=self._paper_position_id(name, p),
+            symbol=p.symbol,
+            strategy_id=p.strategy_id,
+            regime=p.regime,
+            side=p.side,
+            volume=p.volume,
+            entry_price=p.entry_price,
+            exit_price=round(exit_px, spec.digits if spec else 5),
+            sl_price=p.sl,
+            tp_price=p.tp,
+            open_time=p.open_time,
+            close_time=now_sec,
+            pnl_money=pnl,
+            commission=-round(self._net_take(p.symbol).commission_per_lot * p.volume, 2),
+            slippage_points=self.paper_costs(p.symbol)["slippage_points"],
+            pnl_r=net_r,
+            mae_r=round(p.mae_r, 4),
+            mfe_r=round(p.mfe_r, 4),
+            spread_at_entry=p.spread_pts,
+            ml_confidence=p.ml_conf,
+            dl_confidence=p.dl_conf,
+            exit_reason=reason,
+        )
+        trade.learning_context = dict(p.learning_context)
+        style_snapshot = trade.learning_context.get("shared_style_experience", {})
+        if style_snapshot.get("feature_schema") == STYLE_FEATURE_SCHEMA:
+            planned_loss = float(style_snapshot.get("planned_loss", 0.0) or 0.0)
+            trade.learning_context["actual_close"] = {
+                "close_time_utc": int(now_sec), "realized_net_money": float(pnl),
+                "realized_net_r": float(pnl / planned_loss) if planned_loss > 0 else None,
+                "commission": round(self._net_take(p.symbol).commission_per_lot * p.volume, 2),
+                "spread_points": float(tk.spread_points),
+                "slippage_points": float(self.paper_costs(p.symbol)["slippage_points"]),
+                "mfe_r": float(p.mfe_r), "mae_r": float(p.mae_r), "exit_reason": reason,
+            }
+        state = self._paper_state_after_close(name, p, pnl)
+        await self.experiences.record(trade, source="PAPER", book=name, features=p.entry_features,
+                                      journal=True, kv_updates={"paper_books_v3_fixed": state})
+        self._paired_experience_cache_ms = 0
+        book.positions.pop(tk.symbol, None)
+        book.equity = round(book.equity + pnl, 2)
+        if reason != "MANUAL_OWNER_CLOSE":
+            self.exit_selector.record(name, p.symbol, p.regime.value, net_r)
+        if name == "raw" and reason != "MANUAL_OWNER_CLOSE":
+            await self._learn_from_unvetoed(p, net_r, pnl, now_sec)
+        await self._log_decision(
+            DecisionEvent(
+                symbol=p.symbol,
+                category="EXEC",
+                tag=f"{PAPER_LABELS[name].upper()} {reason}",
+                strategy_id=p.strategy_id,
+                side=p.side.value,
+                message=f"Paper {PAPER_LABELS[name]} {p.side.value} {p.volume} lot closed @ {px} ({net_r:+.2f}R, ${pnl:+.2f}). Equity ${book.equity:,.2f}",
+                metadata={"pnl": pnl, "pnl_r": round(net_r, 3)},
+            )
+        )
+        return trade
+
+    @paper_lifecycle
+    async def close_paper_position(self, position_id: str) -> dict[str, Any]:
+        for name, book in self.paper_books.items():
+            for p in list(book.positions.values()):
+                if self._paper_position_id(name, p) != position_id:
+                    continue
+                tk = self.ticks.get(p.symbol)
+                if tk is None or tk.bid <= 0 or tk.ask < tk.bid or utc_now_ms() - tk.timestamp_ms > 30000:
+                    return {"position_id": position_id, "status": "FAILED", "reason": "FRESH_EXECUTABLE_QUOTE_REQUIRED"}
+                if p.symbol not in self.specs:
+                    return {"position_id": position_id, "status": "FAILED", "reason": "BROKER_SPEC_REQUIRED"}
+                trade = await self._settle_paper_position(name, p, tk, int(time.time()), "MANUAL_OWNER_CLOSE")
+                return {"position_id": position_id, "status": "CLOSED", "trade_id": trade.trade_id, "net_pnl": trade.pnl_money}
+        return {"position_id": position_id, "status": "ALREADY_CLOSED_OR_UNKNOWN"}
+
+    @staticmethod
+    def _paper_position_id(name, p):
+        return f"{PAPER_BOOKS[name]}-{p.position_id}"
 
     async def _learn_from_unvetoed(self, p: ShadowPosition, r: float, pnl: float, now_sec: int) -> None:
         """Online learning from a closed "No Veto" trade. The labels are market results only;
@@ -1592,6 +1647,7 @@ class TradingOrchestrator:
         except Exception:
             self._warmup_triggered = False
 
+    @paper_lifecycle
     async def reset_paper_books(self, reset_learners: bool = True) -> dict[str, Any]:
         """Archive/wipe pre-fix virtual paper & shadow history for a clean forward test marathon."""
         deleted = await self.db.clear_paper_trades()
@@ -1678,7 +1734,7 @@ class TradingOrchestrator:
                 tk = self.ticks.get(p.symbol)
                 px = (tk.bid if p.side == Side.BUY else tk.ask) if tk else p.entry_price
                 out.append({
-                    "book": name, "label": PAPER_LABELS[name],
+                    "book": name, "label": PAPER_LABELS[name], "position_id": self._paper_position_id(name, p),
                     "symbol": p.symbol, "side": p.side.value, "volume": p.volume, "entry_price": p.entry_price,
                     "current_price": px, "sl": p.sl, "tp": p.tp, "strategy_id": p.strategy_id,
                     "profit": self._paper_money(p, px), "open_time": p.open_time,

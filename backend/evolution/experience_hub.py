@@ -142,11 +142,12 @@ class UnifiedExperienceHub:
         book: str,
         features: Sequence[float] | np.ndarray | None = None,
         journal: bool = False,
+        kv_updates: dict[str, Any] | None = None,
     ) -> None:
         """Record a single closed experience from LIVE, PAPER, SHADOW, or BACKTEST."""
         row = self._to_row(trade, source=source, book=book, features=features)
         if journal:
-            await self.db.save_trade(trade, experience=row)
+            await self.db.save_trade(trade, experience=row, kv_updates=kv_updates)
         else:
             await self.db.save_experience(row)
 
@@ -274,6 +275,9 @@ class UnifiedExperienceHub:
         eligible_rows = 0
         max_close_time = 0
         for raw in stored:
+            if raw.get("exit_reason") == "MANUAL_OWNER_CLOSE":
+                rejected["human_exit_target_semantics"] += 1
+                continue
             if raw.get("feature_schema") != STYLE_FEATURE_SCHEMA:
                 rejected["feature_schema"] += 1
                 continue

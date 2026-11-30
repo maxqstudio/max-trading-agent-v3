@@ -22,6 +22,7 @@ import { ForensicsView } from './components/ForensicsView';
 import { KillSwitchModal } from './components/KillSwitchModal';
 import { LiveCandleChart, toChartPosition } from './components/LiveCandleChart';
 import { LiveStatusStrip } from './components/LiveStatusStrip';
+import { PaperCloseButton, PaperCloseAll } from './components/PaperCloseControls';
 import { PaperCompare } from './components/PaperCompare';
 import { ReportView } from './components/ReportView';
 import { ResearchView } from './components/ResearchView';
@@ -69,11 +70,7 @@ export default function App() {
   const dayPnl = state?.account?.daily_pnl ?? 0;
   const ddPct = state?.account?.daily_dd_pct ?? 0;
   const staleBridge = state ? !state.bridge_connected : !wsConnected;
-  const normalPaperPositions = state?.paper?.books?.normal?.positions || paperPositions.filter((p) => !p.book || p.book === 'normal');
-  const hasMt5Positions = (state?.positions?.length || 0) > 0;
-  const floatingTotal = hasMt5Positions
-    ? (state?.positions || []).reduce((acc, p) => acc + p.profit, 0)
-    : normalPaperPositions.reduce((acc, p) => acc + p.profit, 0);
+  const floatingTotal = paperPositions.reduce((sum, p) => sum + p.profit, 0);
   const rawEaVer = state?.hard_guard?.ea_version;
   const displayVersion = rawEaVer ? `v${rawEaVer.replace(/^v/i, '').replace(/\.0$/, '')}` : 'v3.0';
 
@@ -373,8 +370,9 @@ export default function App() {
                       MT5 positions ({state?.positions?.length ?? 0}){paperPositions.length ? ` + Paper (${paperPositions.length})` : ''}
                     </span>
                     <span className={`mono font-bold ${floatingTotal >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                      Floating: {floatingTotal >= 0 ? '+' : ''}${floatingTotal.toFixed(2)}
+                      All paper floating: {floatingTotal >= 0 ? '+' : ''}${floatingTotal.toFixed(2)}
                     </span>
+                    <PaperCloseAll positions={paperPositions} market={selectedSym} notify={showToast} />
                   </div>
                   <div className="overflow-x-auto p-2">
                     <table className="w-full text-xs text-left border-collapse">
@@ -390,13 +388,13 @@ export default function App() {
                       </thead>
                       <tbody className="divide-y divide-[#1F2D45]">
                         {paperPositions.map((p) => (
-                          <tr key={`paper-${p.book ?? 'normal'}-${p.symbol}`}>
-                            <td className="py-2 px-2"><div className="mono font-bold">{p.symbol} <span className={`px-1 rounded text-[10px] ${p.book === 'hitrun' ? 'bg-[#EC4899]/15 text-[#EC4899]' : p.book === 'raw_hitrun' ? 'bg-[#38BDF8]/15 text-[#38BDF8]' : p.book === 'raw' ? 'bg-[#14B8A6]/15 text-[#14B8A6]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>{p.book === 'hitrun' ? 'HIT&RUN' : p.book === 'raw_hitrun' ? 'RAW H&R' : p.book === 'raw' ? 'RAW' : 'NORMAL'}</span></div><div className="text-[#8A9BB5]">{human(p.strategy_id)}</div></td>
+                          <tr key={p.position_id}>
+                            <td className="py-2 px-2"><div className="mono font-bold">{p.symbol} <span className={`px-1 rounded text-[10px] ${p.book === 'hitrun' ? 'bg-[#EC4899]/15 text-[#EC4899]' : p.book === 'raw_hitrun' ? 'bg-[#38BDF8]/15 text-[#38BDF8]' : p.book === 'raw' ? 'bg-[#14B8A6]/15 text-[#14B8A6]' : 'bg-[#F59E0B]/15 text-[#F59E0B]'}`}>{p.book === 'shared_ml' ? 'SHARED ML' : p.book === 'hitrun' ? 'HIT&RUN' : p.book === 'raw_hitrun' ? 'RAW H&R' : p.book === 'raw' ? 'RAW' : 'NORMAL'}</span></div><div className="text-[#8A9BB5]">{human(p.strategy_id)}</div></td>
                             <td className="py-2 px-2 mono"><span className={`px-1.5 py-0.5 rounded font-bold ${p.side === 'BUY' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#EF4444]/15 text-[#EF4444]'}`}>{p.side}</span> {p.volume}</td>
                             <td className="py-2 px-2 mono">{p.entry_price} → <b>{p.current_price}</b></td>
                             <td className={`py-2 px-2 mono font-bold ${p.profit >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}</td>
                             <td className="py-2 px-2 mono text-[#8A9BB5]">SL {p.sl} / TP {p.tp}</td>
-                            <td className="py-2 px-2 text-right text-[#8A9BB5]">virtual</td>
+                            <td className="py-2 px-2 text-right"><PaperCloseButton position={p} notify={showToast} /></td>
                           </tr>
                         ))}
                         {(state?.positions || []).length === 0 && paperPositions.length === 0 ? (
