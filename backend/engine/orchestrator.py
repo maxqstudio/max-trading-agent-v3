@@ -1601,6 +1601,7 @@ class TradingOrchestrator:
 
             cutoff = self.optimizer.train_cutoff(bars_map) - offset
             paired_summary = None
+            shared_report = None
             if research:
                 self.training_phase = "paired_replay"
                 paired = await self._training_compute(
@@ -1614,6 +1615,38 @@ class TradingOrchestrator:
                     "cutoff": cutoff, "persisted": not dry_run, **paired["diagnostics"],
                     "status": "RESEARCH_ONLY",
                 }
+                # Global chronological boundaries come from bars, never selected outcomes.
+                validation_end = self.optimizer.train_cutoff(bars_map, train_ratio=.825) - offset
+                gate_end = min(bars[-1].timestamp + 61 - offset for bars in bars_map.values())
+                embargo = 12 * 60
+                if cutoff + embargo < validation_end and validation_end + embargo < gate_end:
+                    validation = await self._training_compute(
+                        self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                        self.specs.copy(), start_utc=cutoff + embargo, cutoff_utc=validation_end,
+                    )
+                    gate_data = await self._training_compute(
+                        self.optimizer.backtester.collect_style_pairs, bars_map, config,
+                        self.specs.copy(), start_utc=validation_end + embargo, cutoff_utc=gate_end,
+                    )
+                    self.training_phase = "shared_return_training"
+                    from backend.evolution.meta_labeler import train_shared_return
+                    shared_model, shared_report = await self._training_compute(
+                        train_shared_return, paired, validation, gate_data,
+                    )
+                    if not dry_run:
+                        for dataset in (validation, gate_data):
+                            await self.db.save_learning_dataset(dataset)
+                        if shared_report["status"] == "RESEARCH_PASS":
+                            from backend.evolution.experience_integrity import fingerprint
+                            artifact_id = fingerprint(shared_report["dataset_ids"])
+                            await self._training_compute(shared_model.save_research,
+                                Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl")
+                            shared_report["artifact_saved"] = True
+                            shared_report["artifact_id"] = artifact_id
+                else:
+                    shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
+                                     "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
+                                     "validation_pairs": 0, "gate_pairs": 0, "validation": None, "gate": None}
             samples = await self.experiences.training_samples(
                 train_cut=cutoff, half_life_days=config.evolution.recency_half_life_days,
                 replay=(replay_trades, replay_x) if dry_run else None,
@@ -1668,6 +1701,7 @@ class TradingOrchestrator:
                 "train_cut_utc": cutoff,
                 "learning_dataset": self.experiences.last_dataset,
                 "paired_dataset": paired_summary,
+                "shared_return": shared_report,
             }
             if research:
                 audit = await self._training_compute(
@@ -1679,6 +1713,7 @@ class TradingOrchestrator:
                 audit["train_cut_utc"] = cutoff
                 audit["learning_dataset"] = self.experiences.last_dataset
                 audit["paired_dataset"] = paired_summary
+                audit["shared_return"] = shared_report
                 if paired_summary is not None:
                     audit["markdown_report"] += (
                         "\n\n## Paired Normal / Fixed Hit & Run dataset (research only)\n\n"
@@ -1687,6 +1722,24 @@ class TradingOrchestrator:
                         f"- Infeasible: {paired_summary['infeasible']}; censored: {paired_summary['censored']}\n"
                         "- Not consumed by the current binary classifier or used to authorize orders.\n"
                     )
+                if shared_report is not None:
+                    audit["markdown_report"] += (
+                        "\n## Shared expected-return model — research only\n\n"
+                        f"- Status: {shared_report['status']}\n"
+                        f"- Pairs train / validation / final holdout: {shared_report['train_pairs']} / "
+                        f"{shared_report['validation_pairs']} / {shared_report['gate_pairs']}\n"
+                        f"- Saved research artifact: {shared_report['artifact_saved']}\n"
+                        "- No authority to activate or dispatch orders. Portfolio validation pending.\n"
+                    )
+                    for partition in ("validation", "gate"):
+                        stats = shared_report.get(partition)
+                        if stats:
+                            policy = stats["policy"]
+                            audit["markdown_report"] += (
+                                f"\n{partition}: mean realized money per opportunity "
+                                f"{policy['mean_net_money_per_opportunity']:.4f}; "
+                                f"Normal / Hit & Run / No Trade = {policy['normal']} / {policy['hitrun']} / {policy['no_trade']}\n"
+                            )
                 if persist_audit:
                     if not dry_run:
                         await self.db.set_kv("last_research_audit", audit, utc_now_ms())

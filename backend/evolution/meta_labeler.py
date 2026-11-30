@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import pickle
+import math
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
-from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.metrics import brier_score_loss
 
 from backend.features.dataset import META_FEATURE_NAMES
@@ -187,3 +189,181 @@ class CalibratedMetaLabeler:
             return True
         except Exception:
             return False
+
+
+# V3 shared return research. The legacy binary classifier remains isolated until the
+# joint policy is independently validated and wired into the existing Champion Gate.
+from backend.evolution.experience_integrity import STYLE_FEATURE_NAMES, STYLE_FEATURE_SCHEMA, fingerprint
+
+STYLE_MIN_TRAIN_PAIRS = 100
+STYLE_MIN_HOLDOUT_PAIRS = 30
+STYLE_MIN_EXPECTED_R = 0.05
+
+
+def validate_style_dataset(payload: dict) -> list[list[dict]]:
+    """Reject malformed, duplicate, incomplete or temporally invalid paired labels."""
+    if (payload.get("feature_schema") != STYLE_FEATURE_SCHEMA
+            or payload.get("feature_names") != STYLE_FEATURE_NAMES
+            or payload.get("dataset_id") != fingerprint({k: v for k, v in payload.items() if k != "dataset_id"})):
+        raise ValueError("Invalid paired dataset identity or schema")
+    equity = float(payload["reference_equity"])
+    if not math.isfinite(equity) or equity <= 0:
+        raise ValueError("Invalid reference equity")
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for row in payload["rows"]:
+        style = row["style"]
+        feat = np.asarray(row["features"], dtype=float)
+        if (style not in ("normal", "hitrun") or feat.shape != (len(STYLE_FEATURE_NAMES),)
+                or not np.isfinite(feat).all() or feat[-5] != float(style == "hitrun")):
+            raise ValueError("Invalid style feature vector")
+        loss, net, net_r = (float(row[k]) for k in ("planned_loss", "net_money", "net_r"))
+        if (not all(math.isfinite(x) for x in (loss, net, net_r)) or loss <= 0
+                or not math.isclose(net / loss, net_r, rel_tol=1e-5, abs_tol=1e-6)
+                or not math.isclose(feat[-2], loss / equity, rel_tol=1e-8, abs_tol=1e-12)):
+            raise ValueError("Inconsistent net return label")
+        start = payload.get("start_utc")
+        if not (0 < row["decision_time_utc"] <= row["open_time_utc"] < row["close_time_utc"] < payload["cutoff"]):
+            raise ValueError("Outcome outside chronological boundary")
+        if start is not None and row["decision_time_utc"] < start:
+            raise ValueError("Outcome precedes partition")
+        groups[row["opportunity_id"]].append(row)
+    pairs = []
+    for rows in groups.values():
+        if len(rows) != 2 or {r["style"] for r in rows} != {"normal", "hitrun"}:
+            raise ValueError("Incomplete or duplicate opportunity")
+        a, b = rows
+        if any(a[k] != b[k] for k in ("symbol", "strategy_id", "side", "decision_time_utc", "open_time_utc")):
+            raise ValueError("Mismatched opportunity")
+        pairs.append(sorted(rows, key=lambda r: r["style"]))
+    if payload["diagnostics"]["complete_pairs"] != len(pairs):
+        raise ValueError("Incorrect pair count")
+    return sorted(pairs, key=lambda p: (p[0]["decision_time_utc"], p[0]["opportunity_id"]))
+
+
+class SharedReturnModel:
+    """One CPU regressor of conditional expected net R, with explicit action features."""
+
+    def __init__(self) -> None:
+        self.model = None
+        self.dataset_id = None
+        self.train_pairs = 0
+        self.style_means = {}
+
+    @property
+    def trained(self) -> bool:
+        return self.model is not None
+
+    def fit(self, dataset: dict) -> None:
+        pairs = validate_style_dataset(dataset)
+        if len(pairs) < STYLE_MIN_TRAIN_PAIRS:
+            raise ValueError("Insufficient distinct training opportunities")
+        rows = [r for pair in pairs for r in pair]
+        x = np.asarray([r["features"] for r in rows], dtype=float)
+        y = np.asarray([r["net_r"] for r in rows], dtype=float)
+        # Each opportunity has equal total mass. No randomized internal validation,
+        # no holdout-driven tuning, no clipping of adverse realized outcomes.
+        model = HistGradientBoostingRegressor(loss="squared_error", max_iter=100,
+                    learning_rate=.06, max_depth=4, min_samples_leaf=20,
+                    l2_regularization=1.0, early_stopping=False, random_state=42)
+        model.fit(x, y, sample_weight=np.full(len(rows), .5))
+        self.model = model
+        self.dataset_id = dataset["dataset_id"]
+        self.train_pairs = len(pairs)
+        self.style_means = {style: float(np.mean([r["net_r"] for r in rows if r["style"] == style]))
+                            for style in ("normal", "hitrun")}
+
+    def predict(self, features) -> np.ndarray:
+        x = np.asarray(features, dtype=float)
+        if not self.trained:
+            raise ValueError("Shared model is untrained")
+        if x.ndim != 2 or x.shape[1] != len(STYLE_FEATURE_NAMES) or not np.isfinite(x).all():
+            raise ValueError("Incompatible feature schema")
+        if not np.isin(x[:, -5], (0., 1.)).all() or np.any(x[:, -2] <= 0):
+            raise ValueError("Invalid action or risk fraction")
+        y = self.model.predict(x)
+        if not np.isfinite(y).all():
+            raise ValueError("Nonfinite expected return")
+        return y
+
+    def save_research(self, path: str | Path) -> None:
+        if not self.trained:
+            raise ValueError("Untrained research model")
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        with tmp.open("wb") as fh:
+            pickle.dump({"schema": STYLE_FEATURE_SCHEMA, "kind": "RESEARCH_ONLY",
+                         "dataset_id": self.dataset_id, "model": self.model,
+                         "train_pairs": self.train_pairs, "style_means": self.style_means}, fh)
+        tmp.replace(p)
+
+
+def evaluate_shared_return(model: SharedReturnModel, pairs: list[list[dict]], equity: float) -> dict:
+    if not pairs:
+        return {"pairs": 0, "by_style": {}, "policy": None}
+    rows = [r for pair in pairs for r in pair]
+    predictions = model.predict([r["features"] for r in rows])
+    actual = np.asarray([r["net_r"] for r in rows])
+    by_style = {}
+    for style in ("normal", "hitrun"):
+        mask = np.array([r["style"] == style for r in rows])
+        p, a = predictions[mask], actual[mask]
+        by_style[style] = {"samples": int(mask.sum()), "mae_r": float(np.mean(np.abs(p-a))),
+                          "rmse_r": float(np.sqrt(np.mean((p-a)**2))),
+                          "baseline_rmse_r": float(np.sqrt(np.mean((model.style_means[style]-a)**2))),
+                          "mean_predicted_r": float(np.mean(p)), "mean_realized_r": float(np.mean(a))}
+    # Diagnostic only. Selection sees predictions and planned loss, never realized targets.
+    realized = []
+    picks = {"normal": 0, "hitrun": 0, "no_trade": 0}
+    for i, pair in enumerate(pairs):
+        choices = [(float(predictions[2*i+j]) * row["planned_loss"], row["style"], row)
+                   for j, row in enumerate(pair) if predictions[2*i+j] > STYLE_MIN_EXPECTED_R]
+        if choices:
+            _, style, selected = max(choices, key=lambda item: (item[0], item[1] == "normal"))
+            picks[style] += 1
+            realized.append(float(selected["net_money"]))
+        else:
+            picks["no_trade"] += 1
+            realized.append(0.0)
+    return {"pairs": len(pairs), "by_style": by_style,
+            "policy": {**picks, "mean_net_money_per_opportunity": float(np.mean(realized)),
+                       "mean_account_return_per_opportunity": float(np.mean(realized)/equity),
+                       "normal_baseline_mean_money": float(np.mean([r["net_money"] for r in rows if r["style"] == "normal"])),
+                       "hitrun_baseline_mean_money": float(np.mean([r["net_money"] for r in rows if r["style"] == "hitrun"])),
+                       "no_trade_baseline_mean_money": 0.0}}
+
+
+def train_shared_return(train: dict, validation: dict, gate: dict) -> tuple[SharedReturnModel, dict]:
+    """Fixed train/validation/final-holdout partitions; no fitting on either holdout."""
+    datasets = (train, validation, gate)
+    groups = [validate_style_dataset(d) for d in datasets]
+    if not (train["cutoff"] <= validation["start_utc"] < validation["cutoff"]
+            <= gate["start_utc"] < gate["cutoff"]):
+        raise ValueError("Overlapping dataset boundaries")
+    if any(d["reference_equity"] != train["reference_equity"] or d["config"] != train["config"]
+           or d["server_offset_sec"] != train["server_offset_sec"] for d in datasets):
+        raise ValueError("Inconsistent research assumptions")
+    ids = [{p[0]["opportunity_id"] for p in pairs} for pairs in groups]
+    if ids[0] & ids[1] or ids[0] & ids[2] or ids[1] & ids[2]:
+        raise ValueError("Opportunity leakage across partitions")
+    model = SharedReturnModel()
+    report = {"status": "INSUFFICIENT_EVIDENCE", "model_kind": "HistGradientBoostingRegressor",
+              "target": "net_r", "feature_schema": STYLE_FEATURE_SCHEMA,
+              "train_pairs": len(groups[0]), "validation_pairs": len(groups[1]), "gate_pairs": len(groups[2]),
+              "dataset_ids": [d["dataset_id"] for d in datasets], "validation": None, "gate": None,
+              "artifact_saved": False, "activation_allowed": False,
+              "min_train_pairs": STYLE_MIN_TRAIN_PAIRS, "min_holdout_pairs": STYLE_MIN_HOLDOUT_PAIRS,
+              "min_expected_r": STYLE_MIN_EXPECTED_R}
+    if len(groups[0]) < STYLE_MIN_TRAIN_PAIRS or min(len(groups[1]), len(groups[2])) < STYLE_MIN_HOLDOUT_PAIRS:
+        return model, report
+    model.fit(train)
+    report["validation"] = evaluate_shared_return(model, groups[1], train["reference_equity"])
+    report["gate"] = evaluate_shared_return(model, groups[2], train["reference_equity"])
+    def beats_baselines(metrics):
+        policy = metrics["policy"]
+        return (all(v["rmse_r"] < v["baseline_rmse_r"] for v in metrics["by_style"].values())
+                and policy["mean_net_money_per_opportunity"] > max(0.0, policy["normal_baseline_mean_money"],
+                                                                    policy["hitrun_baseline_mean_money"]))
+    report["status"] = ("RESEARCH_PASS" if all(beats_baselines(report[k]) for k in ("validation", "gate"))
+                        else "RESEARCH_REJECTED")
+    return model, report

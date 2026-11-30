@@ -44,7 +44,22 @@ interface GroupMetricRow {
   max_drawdown_pct: number | null;
 }
 
+interface SharedReturnMetrics {
+  pairs: number;
+  by_style: Record<string, { samples: number; mae_r: number; rmse_r: number; baseline_rmse_r: number; mean_predicted_r: number; mean_realized_r: number }>;
+  policy: { normal: number; hitrun: number; no_trade: number; mean_net_money_per_opportunity: number; normal_baseline_mean_money: number; hitrun_baseline_mean_money: number } | null;
+}
+
 interface AuditPayload {
+  shared_return?: {
+    status: string;
+    train_pairs: number;
+    validation_pairs: number;
+    gate_pairs: number;
+    artifact_saved: boolean;
+    validation: SharedReturnMetrics | null;
+    gate: SharedReturnMetrics | null;
+  } | null;
   generated_utc: string;
   window_bars: number;
   server_offset_sec: number;
@@ -100,6 +115,7 @@ const phaseLabels: Record<string, string> = {
   loading_bars: 'Loading closed bars...',
   replaying: 'Replaying historical bars...',
   paired_replay: 'Building paired Normal / Hit & Run dataset...',
+  shared_return_training: 'Training shared expected-return model...',
   training_and_validation: 'Training & validating...',
   saving_results: 'Saving audit results...',
 };
@@ -455,6 +471,28 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
               </div>
               <p className="text-[#8A9BB5]">Research only · {audit.paired_dataset.persisted ? 'Saved dataset' : 'Dry run'} · not used by current classifier or MT5.</p>
               <p className="mono text-[10px] text-[#8A9BB5] break-all">{audit.paired_dataset.dataset_id}</p>
+            </div>
+          )}
+
+          {audit.shared_return && (
+            <div className="cockpit-card rounded-lg p-3.5 space-y-2 text-xs">
+              <h3 className="font-bold uppercase tracking-wider">Shared Expected Return — research only</h3>
+              <p className="mono">{human(audit.shared_return.status)} · Train {audit.shared_return.train_pairs} · Validation {audit.shared_return.validation_pairs} · Final holdout {audit.shared_return.gate_pairs} pairs</p>
+              {(['validation', 'gate'] as const).map((partition) => {
+                const stats = audit.shared_return?.[partition];
+                if (!stats?.policy) return null;
+                return (
+                  <div key={partition} className="cockpit-sub rounded p-2 space-y-1">
+                    <b>{partition === 'gate' ? 'Final holdout' : 'Validation'}</b>
+                    <p className="mono">Normal {stats.policy.normal} · Hit &amp; Run {stats.policy.hitrun} · No Trade {stats.policy.no_trade}</p>
+                    <p className="mono">Mean net money / opportunity {fmt(stats.policy.mean_net_money_per_opportunity)} · Normal baseline {fmt(stats.policy.normal_baseline_mean_money)} · Hit &amp; Run baseline {fmt(stats.policy.hitrun_baseline_mean_money)}</p>
+                    {Object.entries(stats.by_style).map(([style, m]) => (
+                      <p key={style} className="mono">{human(style)}: RMSE {fmt(m.rmse_r)}R · baseline {fmt(m.baseline_rmse_r)}R · bias {fmt(m.mean_predicted_r - m.mean_realized_r)}R</p>
+                    ))}
+                  </div>
+                );
+              })}
+              <p className="text-[#8A9BB5]">{audit.shared_return.artifact_saved ? 'Research snapshot saved.' : 'No research snapshot saved.'} Not active in MT5. Opportunity-level results, not portfolio performance.</p>
             </div>
           )}
 

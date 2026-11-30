@@ -365,6 +365,10 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert payload["status"] == "completed"
         assert payload["paired_dataset"]["status"] == "RESEARCH_ONLY"
         assert payload["paired_dataset"]["persisted"] is False
+        assert payload["shared_return"]["activation_allowed"] is False
+        assert payload["shared_return"]["artifact_saved"] is False
+        assert payload["shared_return"]["status"] in {"INSUFFICIENT_EVIDENCE", "INSUFFICIENT_TIME_COVERAGE"}
+        assert not list((tmp_path / "snaps").glob("ml_shared_research_*.pkl"))
         assert "dl" not in payload["audit"]
         assert payload["audit"]["ml"]["saved"] is False
         assert not (tmp_path / "snaps" / "dl_champion.npz").exists()

@@ -396,7 +396,7 @@ class CausalBacktester:
                         sl = candidate
         return None
 
-    def collect_style_pairs(self, bars_by_symbol, config, specs, *, cutoff_utc):
+    def collect_style_pairs(self, bars_by_symbol, config, specs, *, cutoff_utc, start_utc=None):
         """Same V2 scanner, two independent outcomes, one immutable research dataset.
 
         Opportunity study only: fixed reference equity; no claim of executable portfolio results.
@@ -425,6 +425,8 @@ class CausalBacktester:
             slip_points = self.slippage_points if config.paper.slippage_points is None else config.paper.slippage_points
             budget = self.initial_equity * min(config.risk.risk_per_trade_pct, config.risk.max_risk_pct) / 100
             for i in range(48, len(bars) - 1):
+                if start_utc is not None and bars[i].timestamp + 60 - self.server_offset_sec < start_utc:
+                    continue
                 setup = self._scan_setup(symbol, bars, i, config, spec, suite, m15, h1, ichi, days)
                 if setup is None:
                     continue
@@ -472,7 +474,7 @@ class CausalBacktester:
                     counts["censored"] += 1
         rows.sort(key=lambda row: (row["decision_time_utc"], row["opportunity_id"], row["style"]))
         payload = {"feature_schema": STYLE_FEATURE_SCHEMA, "feature_names": STYLE_FEATURE_NAMES,
-                   "cutoff": cutoff_utc, "rows": rows, "diagnostics": counts,
+                   "cutoff": cutoff_utc, "start_utc": start_utc, "rows": rows, "diagnostics": counts,
                    "reference_equity": self.initial_equity, "server_offset_sec": self.server_offset_sec,
                    "source": "M1_OHLC_PAIRED_RESEARCH", "config": config.model_dump(mode="json"),
                    "input": provenance, "slippage_points_default": self.slippage_points,
