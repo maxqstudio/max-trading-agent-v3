@@ -595,8 +595,14 @@ class TradingOrchestrator:
 
         # 5. Ingest newly closed bars & run strategy and model scan on closed bars
         if req.closed_bars:
-            await self.db.save_bars(req.closed_bars)
+            eligible_bars = []
             for bar in req.closed_bars:
+                if bar.timestamp + 60 - self.server_offset_sec > now_sec:
+                    self.rejection_funnel.record(bar.symbol, "data_rejection", "BAR_NOT_CLOSED_AT_DECISION")
+                    continue
+                eligible_bars.append(bar)
+            await self.db.save_bars(eligible_bars)
+            for bar in eligible_bars:
                 buf = self.bars.setdefault(bar.symbol, deque(maxlen=BAR_BUFFER))
                 if not buf or bar.timestamp > buf[-1].timestamp:
                     buf.append(bar)

@@ -177,3 +177,46 @@ API simulation tests **21 passed**. Browser interaction, canvas rendering/perfor
 desktop/mobile and expanded-mode acceptance are still pending. Chrome DevTools MCP
 is not configured in this session; browser validation will use available computer-use
 capabilities with an isolated synthetic runtime.
+
+## Phase G — human diagnostics and browser repair loop
+
+Existing Brain Inspector, Training Ground, Performance Report and Trade Forensics
+now embed the same Human Supervision view. Filters cover symbol, strategy, exit
+style, entry regime and date range. It displays manual/compared P&L with explicit
+scope, completed/pending/censored counts, human/robot/equivalent counts, advantage R,
+eligible versus consumed original-policy outcomes, research-only manual targets,
+rejection reasons, watermark, scheduler status and schedule. Each record exposes
+its immutable snapshot/outcomes and model/dataset/phase consumption trace.
+
+The reproducible synthetic smoke runtime is `python -m scripts.smoke_supervision_ui`
+after building frontend. It uses port 8878, a temporary database and synthetic
+control/bridge identities, does not load Owner local YAML/.env, and cannot route
+orders to MT5. Its market observations and paper outcomes are fixtures.
+
+Interactive browser evidence on 2026-11-30:
+
+- Quad desktop at 1440×1000: independent panel symbol/book selection; 701px panels
+  in two columns; no document horizontal overflow. Enlarge showed only selected
+  panel; Restore retained its unchecked Ichimoku setting and symbol/book choices.
+- Expanded/restore and mobile quad at 320×780: panels stacked at approximately
+  285px, bounded scrolling; expanded height 764px and no horizontal document overflow.
+- Individual XAUUSD paper Close succeeded and the active position disappeared on
+  the next telemetry frame. Close All confirmation listed three remaining XAUUSD
+  positions and their books/P&L; all three returned CLOSED individually.
+- Training Ground displayed four persistent human interventions, all pending, with
+  zero completed comparisons/consumed outcomes and INSUFFICIENT_EVIDENCE. Filtering
+  EURUSD returned zero records. Initial stale-quote partial failures were accurately
+  displayed before the fixture bug below was repaired.
+- No browser error/warning console entries observed during these checks.
+
+Smoke uncovered an existing simulator timestamp defect: newly closed M1 bars used
+current time as their open time, so feature decisions could follow actual entries.
+Simulator now emits open time `now - 60`. Runtime also refuses to store/evaluate
+live closed-bar payloads whose closing timestamp is still in the future. Integrity
+rejection was retained; no chronological acceptance gate was relaxed.
+
+Validation: frontend build passed (1,600 modules); pre-repair full regression
+**392 passed in 55.94s**; after the chronology fix and two dedicated regressions,
+focused paper/lifecycle/API tests **31 passed**. Full post-repair regression, CI,
+secret scan and actual broker-runtime evidence remain pending. Synthetic fixture
+service was stopped after interactive checks. No real orders or Owner data changes.

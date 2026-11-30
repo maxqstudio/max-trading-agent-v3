@@ -108,6 +108,7 @@ export const api = {
   toggleShield: () => req<any>('/api/control/shield-toggle', { method: 'POST' }),
   killSwitch: (mode: 'SOFT_PAUSE' | 'FLATTEN_KILL', confirm_code = '') =>
     req<any>('/api/control/kill', { method: 'POST', body: JSON.stringify({ mode, confirm_code }) }),
+  getHumanSupervision: (query: string) => req<import('../types/human').HumanSupervision>(`/api/paper/human-experiences?${query}`),
   closePaper: (position_id: string) => req<{status: string; reason?: string}>('/api/paper/close', {method: 'POST', body: JSON.stringify({position_id})}),
   closeAllPaper: (payload: {scope: 'market' | 'book' | 'all'; symbol?: string; book?: string; position_ids: string[]; confirm_code: 'CLOSE_PAPER'}) => req<{results: {position_id: string; status: string; reason?: string}[]}>('/api/paper/close-all', {method: 'POST', body: JSON.stringify(payload)}),
   closePosition: (ticket: number) => req<any>(`/api/control/close/${ticket}`, { method: 'POST' }),

@@ -1,3 +1,4 @@
+import { HumanSupervisionView } from './HumanSupervisionView';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -787,6 +788,7 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
           )}
         </>
       )}
+      <HumanSupervisionView />
     </div>
   );
 };

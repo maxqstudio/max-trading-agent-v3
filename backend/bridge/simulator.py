@@ -169,7 +169,7 @@ class SimulatedMT5Bridge:
                     Bar(
                         symbol=sym,
                         timeframe="M1",
-                        timestamp=now_sec,
+                        timestamp=now_sec - 60,
                         open=self._bar_open[sym],
                         high=self._bar_high[sym],
                         low=self._bar_low[sym],

@@ -1,3 +1,4 @@
+import { HumanSupervisionView } from './HumanSupervisionView';
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { human } from '../labels';
@@ -208,6 +209,7 @@ export const BrainView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
           </div>
         ) : <p className="text-[#8A9BB5]">No closed-bar scan diagnostics have been recorded for this market.</p>}
       </div>
+      <HumanSupervisionView defaultSymbol={sym} />
     </div>
   );
 };

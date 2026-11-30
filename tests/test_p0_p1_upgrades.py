@@ -849,3 +849,39 @@ async def test_p0_atomic_champion_bundle_promote_and_rollback(tmp_path):
         assert reborn.shared_preview_view("XAUUSD")["action"] == "no_trade"
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_unfinished_bar_is_not_stored_or_evaluated(tmp_path, monkeypatch):
+    cfg = TradingConfig()
+    cfg.app.database_path = str(tmp_path / "future.db")
+    cfg.app.snapshots_dir = str(tmp_path / "snapshots")
+    cfg.app.kill_switch_path = str(tmp_path / "kill.json")
+    cfg.evolution.auto_warmup_on_backfill = False
+    db = Database(cfg.app.database_path)
+    await db.connect()
+    try:
+        orch = TradingOrchestrator(cfg, EnvSettings(_env_file=None), db)
+        await orch.initialize_from_storage()
+        evaluated = []
+        async def evaluate(bar, now_sec):
+            evaluated.append(bar.timestamp)
+        monkeypatch.setattr(orch, "_evaluate_symbol_on_bar_close", evaluate)
+        now = int(time.time())
+        future = Bar(symbol="XAUUSD", timestamp=now+86400, open=100, high=101, low=99, close=100)
+        closed = future.model_copy(update={"timestamp": now-120})
+        req = BridgeSyncRequest(account=AccountState(), closed_bars=[future, closed])
+        response = await orch.handle_bridge_sync(req)
+        assert response.commands == []
+        assert evaluated == [closed.timestamp]
+        assert [bar.timestamp for bar in await db.load_recent_bars("XAUUSD")] == [closed.timestamp]
+    finally:
+        await db.close()
+
+
+def test_simulator_only_emits_bars_whose_close_is_known():
+    from backend.bridge.simulator import SimulatedMT5Bridge
+    bridge = SimulatedMT5Bridge(seed=7)
+    request = bridge.step_and_build_sync(close_bar_every=1)
+    assert request.closed_bars
+    assert all(bar.timestamp + 60 <= request.timestamp_ms // 1000 for bar in request.closed_bars)

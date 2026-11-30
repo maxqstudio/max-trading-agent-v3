@@ -65,8 +65,9 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
             end_utc: int | None = Query(default=None, ge=0)) -> dict[str, Any]:
         if start_utc is not None and end_utc is not None and start_utc > end_utc:
             raise HTTPException(422, "Date range is reversed")
-        return await orch.experiences.human_supervision_view(symbol=symbol, strategy=strategy,
+        result = await orch.experiences.human_supervision_view(symbol=symbol, strategy=strategy,
             style=style, regime=regime, start_utc=start_utc, end_utc=end_utc, include_records=True)
+        return {**result, "training": orch.training_status_view()}
 
     @api.post("/paper/close")
     async def close_paper(req: PaperCloseRequest) -> dict[str, Any]:
