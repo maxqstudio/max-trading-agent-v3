@@ -34,8 +34,8 @@ does not equate synthetic regression success with Owner/broker runtime acceptanc
 | Existing chart engine/indicators, book overlays and manual marker identity | LiveCandleChart, UTC display bars, settlement metadata; chart identity test | Implemented; chart renderer preserves existing engine/theme |
 | One telemetry connection, bounded bars, hidden pause and cached layers | one useLiveTelemetry owner, chart layer cache/visibility guard | Source verified and browser no-console-error smoke; no quantitative performance benchmark claimed |
 | Human diagnostics/filtering in existing four pages | HumanSupervisionView, authenticated endpoint, ledger-derived summaries | Implemented; symbol filtering browser-verified, other filters regression/source-verified |
-| Full regression/build/secret scan/CI at final head | evidence report and GitHub Actions diagnostics | Latest local full run 400 passed before final snapshot-context addition; final-head checks pending |
-| Browser/accessibility/antislop AFTER audit | recorded desktop/mobile smoke and prior audit 001 follow-up | Main workflow verified; final keyboard/contrast/remaining-control audit still pending |
+| Full regression/build/secret scan/CI at final head | evidence report and GitHub Actions diagnostics | Local 405 passed and all CI checks passed at dbb2fee; final follow-up revision checks pending |
+| Browser/accessibility/antislop AFTER audit | recorded desktop/mobile smoke, audits 001/002 and keyboard retest | Scoped modal/focus/contrast defects repaired and browser verified; no whole-application accessibility certification |
 | Owner final workflow and independent forward acceptance | actual broker probe versus synthetic workflow evidence | Not yet proven on updated EA and actual Owner experiences |
 
 Remaining work is not a profitability failure: deeper historical access, historical

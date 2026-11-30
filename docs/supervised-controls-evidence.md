@@ -316,3 +316,27 @@ model reference remains unchanged. Focused startup/manual/lifecycle tests **29 p
 Final-head GitHub checks, remaining interaction/accessibility audit and requirement
 completion audit are still pending. Actual 12–18 month coverage and Owner-forward
 training acceptance are not claimed.
+
+## Final audit follow-up — keyboard, contrast and clock identity
+
+Full local regression at `dbb2fee`: **405 passed in 50.81s**. GitHub Actions at that
+same revision reported tests, frontend-build and secret-scan success. This is not
+the final revision after the UI/audit follow-up below.
+
+AFTER audit 002 found a reproducible Close All keyboard defect: Escape did not close
+the custom modal and Tab could reach background paper controls. It now uses a native
+modal dialog. Browser verified `:modal`, background inertness, keyboard cycling back
+to the scope field, Escape cancellation and trigger focus restoration. Busy settlement
+cannot be dismissed through Escape. New control boundaries measured 1.72:1 before
+repair and 3.62:1 afterward (non-text threshold 3:1); primary/muted text pairings measured
+14.64:1 and 6.12:1. Pointer/disabled cursors and explicit focus outlines were added.
+Build passed (1,600 modules) and browser console capture was empty. See audit 002
+for scope and non-certification limits. Synthetic service was stopped afterward.
+
+The read-only MT5 probe now optionally compares sampled OHLC values against existing
+SQLite bars at candidate timestamp shifts. Current-week samples matched all four
+OHLC fields at shift zero: XAUUSD 1,102/1,102, EURUSD 1,027/1,027, GBPUSD and USDJPY
+1,028/1,028 each; all tested nonzero shifts had zero matches. This proves matching
+clock representation for those samples, not absolute UTC or historical DST correctness.
+It does not authorize reinterpreting stored timestamps. Two synthetic regression cases
+verify the comparison detects zero/7,200-second shifts without modifying database bytes.

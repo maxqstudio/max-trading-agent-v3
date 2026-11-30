@@ -4,14 +4,41 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+
+def compare_rates_to_sqlite(db_path, logical, rates, point):
+    """Compare OHLC identities at candidate shifts without changing either data source."""
+    sample = rates[::max(1, len(rates)//1000)]
+    stamps = [int(row["time"]) for row in sample]
+    path = Path(db_path).resolve()
+    with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as connection:
+        stored = {int(row[0]): tuple(float(value) for value in row[1:]) for row in connection.execute(
+            "SELECT timestamp, open, high, low, close FROM bars WHERE symbol=? AND timeframe='M1' AND timestamp BETWEEN ? AND ?",
+            (logical, min(stamps)-10800, max(stamps)+10800))}
+    comparisons = []
+    for shift in (-10800, -7200, -3600, 0, 3600, 7200, 10800):
+        compared = matched = 0
+        for row in sample:
+            other = stored.get(int(row["time"])+shift)
+            if other is None:
+                continue
+            compared += 1
+            prices = tuple(float(row[key]) for key in ("open", "high", "low", "close"))
+            matched += all(abs(left-right) <= max(point*.0001, 1e-9) for left, right in zip(prices, other))
+        comparisons.append({"db_minus_python_seconds": shift, "compared": compared, "ohlc_matches": matched,
+                            "match_fraction": matched/compared if compared else None})
+    return {"sampled_rates": len(sample), "comparisons": comparisons,
+            "scope": "CURRENT_WEEK_ONLY_NOT_HISTORICAL_DST_PROOF"}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--terminal", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--compare-db")
     args = parser.parse_args()
     processes = subprocess.run(["tasklist.exe", "/FI", "IMAGENAME eq terminal64.exe", "/FO", "CSV", "/NH"],
                                capture_output=True, text=True, check=True)
@@ -57,6 +84,8 @@ def main():
                         item["range_status"] = "VALID_RANGE" if bool(in_range.all()) else "OUT_OF_RANGE_RETURN_REJECTED"
                         item.update({"first_epoch": int(rates["time"].min()), "last_epoch": int(rates["time"].max()),
                             "min_spread": int(rates["spread"].min()), "max_spread": int(rates["spread"].max())})
+                    if days == 0 and args.compare_db and rates is not None and len(rates):
+                        data["timestamp_comparison"] = compare_rates_to_sqlite(args.compare_db, logical, rates, symbol.point)
                     data["probes"].append(item)
                     print(json.dumps({"symbol": logical, "days_ago": days, **item}), flush=True)
             report["status"] = "READ_ONLY_PROBES_COMPLETED"

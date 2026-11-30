@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LiveStateSnapshot } from '../types/trading';
 import { LiveCandleChart, toChartPosition, type ChartMarker } from './LiveCandleChart';
 
-const control = 'min-h-11 px-2 rounded border border-[#31435F] bg-[#121B2B] text-xs';
+const control = 'min-h-11 px-2 rounded border border-[#61748F] focus-visible:outline-2 focus-visible:outline-[#38BDF8] focus-visible:outline-offset-2 bg-[#121B2B] text-xs cursor-pointer disabled:cursor-not-allowed';
 const books = [['normal', 'Quant Normal'], ['hitrun', 'Quant Fixed Hit & Run'], ['raw', 'Raw Normal'], ['raw_hitrun', 'Raw Fixed Hit & Run'], ['shared_ml', 'Shared ML'], ['mt5', 'MT5 broker']] as const;
 const defaults = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'];
 
