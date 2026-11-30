@@ -59,4 +59,3 @@ async def test_historical_quality_reports_gaps_and_spread_evidence_without_imput
     assert row["observed_gap_intervals"] == 2
     assert row["max_interval_seconds"] == 3480
     assert row["min_spread_points"] == -1
-

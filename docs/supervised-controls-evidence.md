@@ -249,6 +249,8 @@ Read-only actual V3 legacy database quality on 2026-11-30:
 | USDJPY | 15 | 172920 | 8 / 12.62 / 166 |
 
 All four markets had zero off-minute timestamps, invalid spreads and zero spreads.
+The stored current server offset was 7,200 seconds; historical offset changes remain
+unverified.
 These gaps include sessions/weekends; missing market bars remain unconfirmed.
 No history retrieval or Owner-database write occurred in this SQLite audit.
 
