@@ -48,6 +48,9 @@ int            g_historyPendingSymbol = -1;
 int            g_historyPendingCount = 0;
 datetime       g_historyPendingBefore = 0;
 bool           g_historyReady = false;
+string         g_gapId = "", g_gapSymbol = "";
+datetime       g_gapFrom = 0, g_gapTo = 0;
+
 datetime       g_dayStartDate         = 0;
 double         g_dayStartEquity       = 0.0;
 datetime       g_lastPythonHeartbeat  = 0;
@@ -513,6 +516,24 @@ string AccountMarginModeName() {
    return "UNKNOWN";
 }
 
+string HistoryRatesJson(const string logical, const int digs, MqlRates &hRates[], const int copied) {
+   string j = "";
+   bool firstHist = true;
+      ArraySetAsSeries(hRates, false);
+      for(int k = 0; k < copied; k++) {
+         if(!firstHist) j += ",";
+         firstHist = false;
+         j += "{\"symbol\":\"" + logical + "\",\"timeframe\":\"M1\",\"timestamp\":" + IntegerToString((long)hRates[k].time) +
+              ",\"open\":" + DoubleToString(hRates[k].open, digs) +
+              ",\"high\":" + DoubleToString(hRates[k].high, digs) +
+              ",\"low\":" + DoubleToString(hRates[k].low, digs) +
+              ",\"close\":" + DoubleToString(hRates[k].close, digs) +
+              ",\"volume\":" + IntegerToString((long)hRates[k].tick_volume) +
+              ",\"spread_points\":" + IntegerToString(hRates[k].spread) + "}";
+      }
+   return j;
+}
+
 string BuildSyncJson() {
    double bal   = AccountInfoDouble(ACCOUNT_BALANCE);
    double eq    = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -597,10 +618,22 @@ string BuildSyncJson() {
    g_historyPendingSymbol = -1;
    // Timestamp cursors remain stable as new M1 candles arrive.
    j += "\"history_bars\":[";
-   bool firstHist = true;
+   string gapResult = "";
+   if(g_gapId != "" && g_gapFrom > 0 && g_gapTo >= g_gapFrom && g_gapTo - g_gapFrom <= 499*60) {
+      string bs = BrokerOf(g_gapSymbol);
+      MqlRates gapRates[];
+      ResetLastError();
+      int copied = CopyRates(bs, PERIOD_M1, g_gapFrom, g_gapTo, gapRates);
+      int error = GetLastError();
+      bool synced = (bool)SeriesInfoInteger(bs, PERIOD_M1, SERIES_SYNCHRONIZED);
+      if(copied > 0) j += HistoryRatesJson(g_gapSymbol, (int)SymbolInfoInteger(bs, SYMBOL_DIGITS), gapRates, copied);
+      gapResult = "\"history_gap_result\":{\"request_id\":\"" + g_gapId + "\",\"copied\":" + IntegerToString(copied) +
+         ",\"synchronized\":" + (synced ? "true" : "false") + ",\"error\":" + IntegerToString(error) + "},";
+   }
    int chunkBudget = BackfillChunkSize > 0 ? BackfillChunkSize : 500;
    int targetBars  = MathMax(0, BackfillBars);
    for(int i = 0; i < nSym; i++) {
+      if(g_gapId != "") break;
       if(!g_historyReady || g_backfillRemaining[i] <= 0 || targetBars <= 0) continue;
       if(g_historyBefore[i] < TimeCurrent() - (long)BackfillDays * 86400) continue;
       string bs = g_broker[i];
@@ -609,7 +642,7 @@ string BuildSyncJson() {
       MqlRates hRates[];
       int copied = CopyRates(bs, PERIOD_M1, g_historyBefore[i], take, hRates);
       if(copied <= 0) {
-         // Retry page reads while MT5 downloads history; a short page gets 3 no-progress retries.
+         // Retain failed cursors while MT5 downloads/builds history.
          if(g_backfillShortPage[i]) {
             g_backfillPartialRetries[i]++;
             if(g_backfillPartialRetries[i] % 100 == 1) Print("V3 history stalled: ", bs, " cursor=", g_historyBefore[i], " error=", GetLastError());
@@ -625,28 +658,19 @@ string BuildSyncJson() {
       g_historyPendingCount = copied;
       g_historyPendingBefore = hRates[0].time - 1;
       if(copied < take) {
-         // The returned bars are contiguous; resume at the next older shift and retry a stalled page 3 times.
+         // A short read remains retryable; it does not establish the broker history limit.
          g_backfillShortPage[i] = true;
          g_backfillPartialRetries[i] = 0;
       } else {
          g_backfillShortPage[i] = false;
          g_backfillPartialRetries[i] = 0;
       }
-      ArraySetAsSeries(hRates, false);
-      for(int k = 0; k < copied; k++) {
-         if(!firstHist) j += ",";
-         firstHist = false;
-         j += "{\"symbol\":\"" + g_logical[i] + "\",\"timeframe\":\"M1\",\"timestamp\":" + IntegerToString((long)hRates[k].time) +
-              ",\"open\":" + DoubleToString(hRates[k].open, digs) +
-              ",\"high\":" + DoubleToString(hRates[k].high, digs) +
-              ",\"low\":" + DoubleToString(hRates[k].low, digs) +
-              ",\"close\":" + DoubleToString(hRates[k].close, digs) +
-              ",\"volume\":" + IntegerToString((long)hRates[k].tick_volume) +
-              ",\"spread_points\":" + IntegerToString(hRates[k].spread) + "}";
-      }
+      j += HistoryRatesJson(g_logical[i], digs, hRates, copied);
       break; // one symbol chunk per 350ms tick keeps every HTTP request fast & compact
    }
    j += "],";
+
+   j += gapResult;
 
    // Symbol Specs (sent on init and every 60s)
    j += "\"symbol_specs\":[";
@@ -725,6 +749,22 @@ string BuildSyncJson() {
 //| Parse & Dispatch Commands Array from Response JSON               |
 //+------------------------------------------------------------------+
 void ProcessResponse(const string resp) {
+   g_gapId = "";
+   int gapStart = StringFind(resp, "\"history_gap_request\":");
+   if(gapStart >= 0) {
+      int objectStart = StringFind(resp, "{", gapStart);
+      int nextComma = StringFind(resp, ",", gapStart);
+      if(objectStart >= 0 && (nextComma < 0 || objectStart < nextComma)) {
+         int objectEnd = StringFind(resp, "}", objectStart);
+         if(objectEnd > objectStart) {
+            string gap = StringSubstr(resp, objectStart, objectEnd-objectStart+1);
+            g_gapId = JsonGetStr(gap, "request_id");
+            g_gapSymbol = JsonGetStr(gap, "symbol");
+            g_gapFrom = (datetime)JsonGetNum(gap, "from_ts");
+            g_gapTo = (datetime)JsonGetNum(gap, "to_ts");
+         }
+      }
+   }
    if(!g_historyReady) {
       int resumeStart = StringFind(resp, "\"history_resume\":");
       if(resumeStart >= 0) {

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from backend.bridge.state_machine import IdempotentOrderStateMachine
+from backend.bridge.history_sync import HistoricalGapSync, HISTORY_QUALITY_SQL
 from backend.core.safety import KillSwitchStore, entry_block_reason
 from backend.core.config import EnvSettings, TradingConfig
 from backend.core.models import (
@@ -245,6 +246,7 @@ class TradingOrchestrator:
         self.alert_callback: Any | None = None
         self.evolution_running: bool = False
         self._paper_lifecycle_lock = asyncio.Lock()
+        self.history_gap_sync = HistoricalGapSync(db)
         self._champion_lock = asyncio.Lock()
         self.last_research_audit: dict[str, Any] | None = None
         self.last_shared_evolution: dict[str, Any] | None = None
@@ -648,6 +650,8 @@ class TradingOrchestrator:
 
         live_ids = {position.ticket for position in req.positions}
         return BridgeSyncResponse(
+            history_gap_request=await self.history_gap_sync.synchronize(req.history_gap_result,
+                symbols=self.config.instruments.symbols, now_ms=now_ms),
             history_resume={row["symbol"]: int(row["min_ts"]) - 1
                             for row in await self.db.get_bar_coverage()}
                            if req.history_resume_requested else {},
@@ -2671,6 +2675,21 @@ class TradingOrchestrator:
                         "pct_of_window": 0.0,
                     }
                 )
+        now_quality = utc_now_ms()
+        cached_quality = getattr(self, "_history_quality_cache", None)
+        if cached_quality is None or now_quality - cached_quality[0] >= 60000:
+            quality_cursor = await self.db.conn.execute(HISTORY_QUALITY_SQL)
+            cached_quality = (now_quality, {row["symbol"]: dict(row) for row in await quality_cursor.fetchall()})
+            self._history_quality_cache = cached_quality
+        historical_quality = cached_quality[1]
+        for row in coverage:
+            span = float(row["duration_days"])
+            row["historical_target_days"] = 548
+            row["historical_status"] = "TARGET_SPAN_REACHED_QUALITY_UNVERIFIED" if span >= 365 else "INSUFFICIENT_HISTORICAL_COVERAGE"
+            row["quality"] = historical_quality.get(row["symbol"])
+            row["timezone_status"] = "CURRENT_SERVER_OFFSET_ONLY_HISTORICAL_DST_UNVERIFIED"
+            row["gap_interpretation"] = "Observed gaps include sessions/weekends; not confirmed missing market bars"
+        history_sync = await self.db.get_kv("history_gap_sync_v3") or {}
         challenger = self.gate.active_challenger
         challenger_status = None if challenger is None else {
             "version_id": challenger.version_id, "status": challenger.status,
@@ -2707,6 +2726,9 @@ class TradingOrchestrator:
             "window_bars_default": target_bars,
             "server_offset_sec": offset,
             "coverage": coverage,
+            "historical_acquisition": {"target_days": 548, "gap_sync": history_sync,
+                "timestamp_storage": "BROKER_SERVER_EPOCH", "current_server_offset_sec": offset,
+                "historical_timezone_verified": False},
             "shared_champion": self.shared_model_status(),
             "last_audit": self.last_research_audit if (self.last_research_audit or {}).get("kind") == "SHARED_RETURN_V3" else None,
         }

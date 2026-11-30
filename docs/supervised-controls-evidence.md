@@ -220,3 +220,42 @@ Validation: frontend build passed (1,600 modules); pre-repair full regression
 focused paper/lifecycle/API tests **31 passed**. Full post-repair regression, CI,
 secret scan and actual broker-runtime evidence remain pending. Synthetic fixture
 service was stopped after interactive checks. No real orders or Owner data changes.
+
+## Phase B follow-up — gap retrieval and quality evidence
+
+Backend now persists bounded gap queries and returns them through the existing
+bridge sync. The EA retrieves at most 500 calendar minutes per query with the
+date-range CopyRates overload, sends bars and a synchronization/error result, then
+accepts the next backend request. Backend advances only acknowledged, synchronized,
+error-free queries. Failed queries back off 30 seconds; restart retains the pending
+request. An empty broker response does not generate bars or establish a market
+closure. Queried intervals are retained for 24 hours before another audit attempt.
+Gap scans are bounded to 32 recent observed intervals per market every 15 minutes,
+prioritizing XAUUSD. Long gaps paginate; this is not a claim of complete gap repair.
+
+Training Ground now reports per-market historical span status, spread statistics,
+zero/invalid spread counts, observed gaps and timezone evidence limits. Historical
+quality queries are cached for one minute. Raw broker-server timestamps remain in
+storage; current-offset display conversion does not prove historical DST alignment.
+Reference: https://www.mql5.com/en/docs/series/copyrates (official API semantics).
+
+Read-only actual V3 legacy database quality on 2026-11-30:
+
+| Symbol | Observed gap intervals | Max interval seconds | Spread min / mean / max (points) |
+|---|---:|---:|---|
+| XAUUSD | 16 | 184620 | 12 / 25.00 / 158 |
+| EURUSD | 27 | 172980 | 1 / 3.11 / 105 |
+| GBPUSD | 15 | 172920 | 6 / 10.60 / 150 |
+| USDJPY | 15 | 172920 | 8 / 12.62 / 166 |
+
+All four markets had zero off-minute timestamps, invalid spreads and zero spreads.
+These gaps include sessions/weekends; missing market bars remain unconfirmed.
+No history retrieval or Owner-database write occurred in this SQLite audit.
+
+Validation: gap persistence/bounds/retry/source priority/unknown-response and quality
+tests **3 passed**; focused history/API/pretraining tests **11 passed**; latest frontend
+build passed. Updated temporary EA compilation: **0 errors, 0 warnings**. Gap handling
+has not yet been observed through the actual broker bridge. Python MT5 connector is
+absent in both local Python 3.15 and 3.12; this is a tooling observation, not proof
+that broker history is unavailable. Deep broker-history and historical timezone
+evidence are still required.

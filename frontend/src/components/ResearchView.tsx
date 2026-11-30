@@ -25,6 +25,9 @@ interface CoverageRow {
   to_utc: string;
   duration_days: number;
   pct_of_window: number;
+  historical_status?: string;
+  timezone_status?: string;
+  quality?: {observed_gap_intervals: number; max_interval_seconds: number; invalid_spread_bars: number; zero_spread_bars: number; min_spread_points: number | null; max_spread_points: number | null; mean_spread_points: number | null} | null;
 }
 
 interface SharedReturnMetrics {
@@ -471,12 +474,13 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
                   <th className="py-1.5 px-2">To (UTC)</th>
                   <th className="py-1.5 px-2 text-right">Span (Days)</th>
                   <th className="py-1.5 px-2 w-44">60-Day In-Sample Span</th>
+                  <th className="py-1.5 px-2">Historical quality</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2D45]/70">
                 {coverage.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-4 text-center text-[#8A9BB5] font-sans">
+                    <td colSpan={7} className="py-4 text-center text-[#8A9BB5] font-sans">
                       {loading ? 'Loading historical coverage...' : loadError ? 'Historical coverage is unavailable until the connection recovers.' : 'No M1 bars in local DB yet. Sync closed bars from the bridge or import M1 history exported from MT5.'}
                     </td>
                   </tr>
@@ -505,6 +509,12 @@ export const ResearchView: React.FC<Props> = ({ onToast }) => {
                             </div>
                             <span className="w-10 text-right text-[#8A9BB5]">{fillPct.toFixed(0)}%</span>
                           </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-[#8A9BB5] min-w-64">
+                          <p>{human(row.historical_status || 'Historical quality unavailable')}</p>
+                          {row.quality && <><p>Spread {row.quality.min_spread_points ?? 'Unavailable'}–{row.quality.max_spread_points ?? 'Unavailable'} pt · mean {row.quality.mean_spread_points?.toFixed(2) ?? 'Unavailable'}</p><p>Invalid spread {row.quality.invalid_spread_bars} · Zero spread {row.quality.zero_spread_bars}</p><p>Observed gaps {row.quality.observed_gap_intervals} · Maximum interval {row.quality.max_interval_seconds}s</p></>}
+                          <p>Gaps include sessions/weekends; missing market bars are unconfirmed.</p>
+                          <p>{human(row.timezone_status || 'Historical timezone unverified')}</p>
                         </td>
                       </tr>
                     );
