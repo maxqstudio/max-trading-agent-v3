@@ -22,6 +22,57 @@ MARGIN_PROXY_LEVERAGE = 20.0
 MARGIN_CAP_FRACTION = .50
 TOTAL_RISK_CAP_FRACTION = .01
 TOTAL_DD_LIMIT_PCT = 10.0
+DAY_SECONDS = 86_400
+
+
+def _daily_sharpe(values):
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1)
+    deviation = math.sqrt(variance)
+    return (mean / deviation) * math.sqrt(252) if deviation > 1e-12 else 0.0
+
+
+def _trade_metrics(trades, initial_equity):
+    n = len(trades)
+    if not n:
+        return {"total_trades": 0, "net_money": 0.0, "profit_factor": None, "win_rate": 0.0,
+                "sharpe_ratio": None, "max_drawdown_pct": 0.0, "expected_r": None,
+                "realized_r": None, "prediction_mae_r": None,
+                "transaction_costs": {"commission": 0.0, "spread": 0.0, "slippage": 0.0}}
+    profits = [max(0.0, float(trade["net_money"])) for trade in trades]
+    losses = [max(0.0, -float(trade["net_money"])) for trade in trades]
+    daily_profit = defaultdict(float)
+    by_day = sorted(trades, key=lambda trade: int(trade.get("close_time_utc", 0)))
+    for trade in by_day:
+        daily_profit[int(trade.get("close_time_utc", 0)) // DAY_SECONDS] += float(trade["net_money"])
+    day_returns = [daily_profit[day] / max(initial_equity, 1e-12)
+                   for day in range(min(daily_profit), max(daily_profit) + 1)]
+    equity = peak = float(initial_equity)
+    max_dd = 0.0
+    for trade in by_day:
+        equity += float(trade["net_money"])
+        peak = max(peak, equity)
+        max_dd = max(max_dd, 100.0 * (peak - equity) / max(peak, 1e-12))
+    predicted = [float(trade["expected_net_r"]) for trade in trades
+                 if trade.get("expected_net_r") is not None]
+    realized = [float(trade["net_r"]) for trade in trades]
+    errors = [abs(float(trade["expected_net_r"]) - float(trade["net_r"])) for trade in trades
+              if trade.get("expected_net_r") is not None]
+    gross_profit, gross_loss = sum(profits), sum(losses)
+    costs = {name: sum(float(trade.get("estimated_costs", {}).get(name, 0.0)) for trade in trades)
+             for name in ("commission", "spread", "slippage")}
+    return {
+        "total_trades": n, "net_money": sum(float(trade["net_money"]) for trade in trades),
+        "profit_factor": gross_profit / gross_loss if gross_loss > 0 else None,
+        "win_rate": sum(float(trade["net_money"]) > 0 for trade in trades) / n,
+        "sharpe_ratio": _daily_sharpe(day_returns), "max_drawdown_pct": max_dd,
+        "expected_r": sum(predicted) / len(predicted) if predicted else None,
+        "realized_r": sum(realized) / n,
+        "prediction_mae_r": sum(errors) / len(errors) if errors else None,
+        "transaction_costs": costs,
+    }
 
 
 class PortfolioBook:
@@ -39,16 +90,19 @@ class PortfolioBook:
         self.dd = self.daily_dd = self.max_margin = self.max_risk = 0.
         self.gaps = self.loss_streak = self.cooldown_until = 0
         self.max_positions = self.max_usd = 0
+        self.daily_equity = {}
 
     def begin_day(self, now):
         if self.day != now // 86400:
             self.day = now // 86400
             self.day_start = self.equity
+            self.daily_equity.setdefault(self.day, self.equity)
             self.daily_locked = False
 
     def mark(self, now, config):
         self.begin_day(now)
         self.equity = self.balance + sum(p["mark"] for p in self.positions.values())
+        self.daily_equity[self.day] = self.equity
         self.peak = max(self.peak, self.equity)
         self.dd = max(self.dd, 100 * (self.peak - self.equity) / self.peak)
         daily = 100 * (self.day_start - self.equity) / max(self.day_start, 1e-9)
@@ -69,13 +123,17 @@ class PortfolioBook:
         self.liquidate.discard(symbol)
         self.balance += outcome["net_money"]
         self.closed.append({"symbol": symbol, "style": p["style"], "open_time_utc": p["opened"],
+                            "strategy_id": p["signal"].strategy_id, "regime": p["signal"].regime.value,
+                            "side": p["signal"].side.value, "model_dataset_id": p.get("model_dataset_id"),
+                            "expected_net_r": p.get("expected_net_r"), "estimated_costs": p["estimated_costs"],
                             "planned_loss": p["plan"].estimated_loss, "volume": p["plan"].volume, **outcome})
         self.loss_streak = self.loss_streak + 1 if outcome["net_money"] < 0 else 0
         if self.loss_streak >= config.risk.consecutive_loss_limit:
             self.cooldown_until = now + config.risk.consecutive_loss_cooldown_min * 60
             self.loss_streak = 0
 
-    def admit(self, symbol, candidate, sig, spec, quote, now, config, commission, slip):
+    def admit(self, symbol, candidate, sig, spec, quote, now, config, commission, slip,
+              spread_px=0.0, expected_net_r=None):
         if self.daily_locked or self.total_locked or self.liquidate or self.equity <= 0:
             return "DRAWDOWN_OR_LIQUIDATION"
         if now < self.cooldown_until:
@@ -99,7 +157,13 @@ class PortfolioBook:
             return "MARGIN_PROXY_CAP"
         pos = {"signal": sig, "plan": plan, "style": candidate["style"], "sl": plan.sl,
                "peak": 0., "held": 0, "opened": now, "margin": margin, "last_close": now,
-               "mark": 0., "stale": False}
+               "mark": 0., "stale": False, "model_dataset_id": candidate.get("model_dataset_id"),
+               "expected_net_r": expected_net_r,
+               "estimated_costs": {
+                   "commission": commission * plan.volume,
+                   "spread": spread_px / spec.tick_size * spec.tick_value * plan.volume,
+                   "slippage": 2.0 * slip * spec.point / spec.tick_size * spec.tick_value * plan.volume,
+               }}
         pos["mark"] = mark_money(pos, quote, spec, commission, slip)
         self.positions[symbol] = pos
         self.entries[candidate["style"]] += 1
@@ -109,6 +173,22 @@ class PortfolioBook:
     def report(self):
         wins = sum(max(0., x["net_money"]) for x in self.closed)
         losses = sum(max(0., -x["net_money"]) for x in self.closed)
+        equity_curve = [{"day_utc": day, "equity": value}
+                        for day, value in sorted(self.daily_equity.items())]
+        daily_returns = []
+        previous = self.initial
+        for point in equity_curve:
+            daily_returns.append((point["equity"] - previous) / max(previous, 1e-12))
+            previous = point["equity"]
+        fields = ("symbol", "strategy_id", "regime", "style")
+        grouped = defaultdict(list)
+        for trade in self.closed:
+            grouped[tuple(trade[field] for field in fields)].append(trade)
+        by_dimension = [
+            {**dict(zip(fields, key, strict=True)), **_trade_metrics(trades, self.initial)}
+            for key, trades in sorted(grouped.items())
+        ]
+        expected_rows = [x for x in self.closed if x.get("expected_net_r") is not None]
         return {"closed_trades": len(self.closed), "entries": dict(self.entries), "rejections": dict(self.rejections),
                 "balance": self.balance, "end_marked_equity": self.equity, "net_money": self.equity-self.initial,
                 "realized_money": self.balance-self.initial, "open_positions": len(self.positions),
@@ -117,6 +197,16 @@ class PortfolioBook:
                 "max_positions": self.max_positions, "max_usd_positions": self.max_usd,
                 "data_gaps_with_exposure": self.gaps, "total_dd_locked": self.total_locked,
                 "profit_factor": wins/losses if losses else None, "gross_profit": wins, "gross_loss": losses,
+                "win_rate": sum(x["net_money"] > 0 for x in self.closed) / len(self.closed) if self.closed else 0.0,
+                "sharpe_ratio": _daily_sharpe(daily_returns), "equity_curve": equity_curve,
+                "by_dimension": by_dimension,
+                "expected_r": (sum(x["expected_net_r"] for x in expected_rows) / len(expected_rows)
+                               if expected_rows else None),
+                "realized_r": (sum(x["net_r"] for x in self.closed) / len(self.closed) if self.closed else None),
+                "prediction_mae_r": (sum(abs(x["expected_net_r"] - x["net_r"]) for x in expected_rows) /
+                                     len(expected_rows) if expected_rows else None),
+                "transaction_costs": {name: sum(float(x["estimated_costs"].get(name, 0.0)) for x in self.closed)
+                                      for name in ("commission", "spread", "slippage")},
                 "trade_log": self.closed}
 
 
@@ -127,9 +217,14 @@ def mark_money(pos, closing_quote, spec, commission, slip):
             - commission - slip*spec.point/spec.tick_size*spec.tick_value) * plan.volume
 
 
-def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cutoff_utc):
+def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cutoff_utc, model_schedule=None):
     if not model.trained or not 0 < start_utc < cutoff_utc:
         raise ValueError("Portfolio requires a trained model and forward period")
+    schedule = sorted(model_schedule or [], key=lambda row: row["start_utc"])
+    if any(not row["model"].trained or row["start_utc"] >= row["cutoff_utc"] for row in schedule):
+        raise ValueError("Invalid walk-forward model schedule")
+    if any(a["cutoff_utc"] > b["start_utc"] for a, b in zip(schedule, schedule[1:])):
+        raise ValueError("Overlapping walk-forward model schedule")
     equity = backtester.initial_equity
     if not math.isfinite(equity) or equity <= 0:
         raise ValueError("Invalid portfolio equity")
@@ -284,7 +379,14 @@ def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cuto
                 coverage["pair_infeasible"]+=1
                 continue
             coverage["eligible"]+=1
-            action=predict_style_action(model,candidates)
+            active_model = model
+            if schedule:
+                active_model = next((row["model"] for row in schedule
+                                     if row["start_utc"] <= now < row["cutoff_utc"]), None)
+                if active_model is None:
+                    coverage["outside_model_schedule"] += 1
+                    continue
+            action=predict_style_action(active_model,candidates)
             by_style={c["style"]:c for c in candidates}
             for name,book in books.items():
                 style=action["action"] if name=="shared" else name
@@ -292,7 +394,11 @@ def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cuto
                     book.rejections["NO_TRADE"]+=1
                     continue
                 q=bid if sig.side==Side.BUY else ask
-                reason=book.admit(symbol,by_style[style],sig,spec,q,now,config,comm,slip)
+                candidate = dict(by_style[style])
+                candidate["model_dataset_id"] = active_model.dataset_id if name == "shared" else None
+                expected = action.get("scores", {}).get(style, {}).get("expected_r")
+                reason=book.admit(symbol,candidate,sig,spec,q,now,config,comm,slip,
+                                  spread_px=spread, expected_net_r=expected)
                 if reason:
                     book.rejections[reason]+=1
     reports={name:book.report() for name,book in books.items()}
@@ -308,6 +414,8 @@ def run_portfolio(backtester, bars_map, config, specs, model, *, start_utc, cuto
             "start_utc":start_utc,"cutoff_utc":cutoff_utc,"train_dataset_id":model.dataset_id,
             "reference_equity":equity,"server_offset_sec":offset,"input":inputs,
             "policy_config":config.model_dump(mode="json"),
+            "model_schedule":[{"start_utc":row["start_utc"],"cutoff_utc":row["cutoff_utc"],
+                               "model_dataset_id":row["model"].dataset_id} for row in schedule],
             "assumptions":{"margin_proxy_leverage":MARGIN_PROXY_LEVERAGE,"margin_cap_fraction":MARGIN_CAP_FRACTION,
                            "total_risk_cap_fraction":TOTAL_RISK_CAP_FRACTION,"total_dd_limit_pct":TOTAL_DD_LIMIT_PCT,
                            "slippage_points_default":backtester.slippage_points},
