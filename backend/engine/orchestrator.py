@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import hashlib
+from uuid import uuid4
 import math
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -42,7 +44,7 @@ from backend.engine.exit_policy import NetTake, ProfitLock, evaluate, net_take, 
 from backend.engine.exit_selector import ExitStyleSelector
 from backend.engine.filters import HTF_BUCKETS, ICHI_BUCKETS, SESSIONS, FilterLearner, decide
 from backend.engine.hitrun_stop import FixedHitRunPlan, plan_fixed_bracket
-from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff, SharedReturnModel, predict_style_action
+from backend.evolution.meta_labeler import CalibratedMetaLabeler, effective_ml_cutoff, SharedReturnModel, predict_style_action, read_shared_research, shared_config_hash, validate_style_dataset
 from backend.evolution.optimizer import PurgedWalkForwardOptimizer
 from backend.evolution.pretrain import build_training_audit
 from backend.features.dataset import extract_meta_features
@@ -188,6 +190,7 @@ class TradingOrchestrator:
         self.shared_preview_model: SharedReturnModel | None = None
         self.shared_preview_context: dict = {}
         self.shared_previews: dict[str, dict] = {}
+        self.shared_registry_error: str | None = None
         self.shadow_ml_labeler: CalibratedMetaLabeler | None = None
         self.optimizer = PurgedWalkForwardOptimizer()
         self.training_executor: ProcessPoolExecutor | None = None
@@ -307,6 +310,7 @@ class TradingOrchestrator:
                 )
                 self.gate._shadow_trades_for_challenger = list(reversed(trades[:candidate.shadow_trades]))
         self.last_research_audit = await self.db.get_kv("last_research_audit")
+        await self._restore_shared_preview()
 
     def apply_active_config(self, cfg: TradingConfig) -> None:
         self.config = cfg
@@ -734,10 +738,12 @@ class TradingOrchestrator:
 
     def shared_preview_view(self, sym: str) -> dict:
         context = self.shared_preview_context
+        if self.shared_registry_error:
+            return {"action": "no_trade", "reason": self.shared_registry_error, "scores": {}, "execution_allowed": False}
         if self.shared_preview_model is None or not self.shared_preview_model.trained:
             return {"action": "no_trade", "reason": "SHARED_MODEL_UNAVAILABLE", "scores": {},
                     "execution_allowed": False}
-        if context.get("config_hash") != fingerprint(self.config.model_dump(mode="json")):
+        if context.get("config_hash") != shared_config_hash(self.config.model_dump(mode="json")):
             return {"action": "no_trade", "reason": "CONFIG_CHANGED", "scores": {}, "execution_allowed": False}
         if self.risk.killed or self.risk.paused:
             return {"action": "no_trade", "reason": "RISK_LOCKED", "scores": {}, "execution_allowed": False}
@@ -755,7 +761,7 @@ class TradingOrchestrator:
             self._set_shared_preview(sym, reason)
         if model is None or not model.trained:
             return reject("SHARED_MODEL_UNAVAILABLE")
-        if ctx.get("config_hash") != fingerprint(self.config.model_dump(mode="json")):
+        if ctx.get("config_hash") != shared_config_hash(self.config.model_dump(mode="json")):
             return reject("CONFIG_CHANGED")
         if ctx.get("specs", {}).get(sym) != spec.model_dump(mode="json"):
             return reject("BROKER_SPEC_CHANGED")
@@ -1706,10 +1712,6 @@ class TradingOrchestrator:
             paired_summary = None
             shared_report = None
             preview_candidate = None
-            if research and not dry_run:
-                self.shared_preview_model = None
-                self.shared_preview_context = {}
-                self.shared_previews.clear()
             if research:
                 self.training_phase = "paired_replay"
                 paired = await self._training_compute(
@@ -1765,20 +1767,28 @@ class TradingOrchestrator:
                         if (shared_report["status"] == "RESEARCH_PASS"
                                 and shared_report["portfolio"] is not None
                                 and shared_report["portfolio"]["status"] == "PORTFOLIO_RESEARCH_PASS"):
-                            from backend.evolution.experience_integrity import fingerprint
-                            artifact_id = fingerprint(shared_report["dataset_ids"])
-                            await self._training_compute(shared_model.save_research,
-                                Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl")
+                            artifact_id = uuid4().hex
+                            artifact_path = Path(config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl"
+                            await self._training_compute(shared_model.save_research, artifact_path)
+                            digest = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
                             shared_report["artifact_saved"] = True
                             shared_report["artifact_id"] = artifact_id
-                            preview_candidate = (shared_model, {
-                                "config_hash": fingerprint(paired["config"]),
+                            preview_candidate = {
+                                "kind": "SHARED_PREVIEW_ONLY", "activation_allowed": False,
+                                "artifact_id": artifact_id, "sha256": digest,
+                                "dataset_ids": shared_report["dataset_ids"], "train_pairs": shared_report["train_pairs"],
+                                "portfolio_id": portfolio["report_id"],
+                                "config_hash": shared_config_hash(paired["config"]),
                                 "specs": {s: row["spec"] for s, row in paired["input"].items()},
                                 "server_offset_sec": paired["server_offset_sec"],
                                 "reference_equity": paired["reference_equity"],
                                 "slippage_points": paired["slippage_points_default"],
                                 "not_before": gate_end,
-                            })
+                            }
+                            evidence = {"manifest": preview_candidate, "report": shared_report}
+                            evidence_id = fingerprint(evidence)
+                            await self.db.save_learning_dataset({**evidence, "dataset_id": evidence_id})
+                            preview_candidate = {**preview_candidate, "evidence_id": evidence_id}
                 else:
                     shared_report = {"status": "INSUFFICIENT_TIME_COVERAGE", "activation_allowed": False,
                                      "artifact_saved": False, "train_pairs": paired["diagnostics"]["complete_pairs"],
@@ -1800,12 +1810,20 @@ class TradingOrchestrator:
             candidate_status = None
             if not dry_run:
                 async with self._champion_lock:
-                    if self.config.app.trading_mode == TradingMode.SIMULATOR:
-                        candidate_status = "SIMULATOR_AUDIT"
-                    elif self.gate.active_challenger is not None:
+                    if self.gate.active_challenger is not None:
                         candidate_status = "CANDIDATE_IN_REVIEW"
                     elif self.gate.active_snapshot.version_id != champion_version or self.config is not config:
                         candidate_status = "CHAMPION_CHANGED"
+                    elif preview_candidate is not None:
+                        candidate_gate = deepcopy(self.gate)
+                        candidate = candidate_gate.submit_shared_research(config, preview_candidate)
+                        await self.db.save_challenger(candidate)
+                        self.gate = candidate_gate
+                        candidate_status = candidate.status
+                    elif self.config.app.trading_mode == TradingMode.SIMULATOR:
+                        candidate_status = "SIMULATOR_AUDIT"
+                    elif research:
+                        candidate_status = "SHARED_RESEARCH_NOT_PASSED"
                     elif not (wfo.best_patches or wfo.ml_decision.get("adopted")):
                         candidate_status = "NO_CHANGES"
                     else:
@@ -1894,8 +1912,7 @@ class TradingOrchestrator:
                         await self.db.set_kv("last_research_audit", audit, utc_now_ms())
                     self.last_research_audit = audit
                 result["audit"] = audit
-                if preview_candidate is not None and not dry_run and persist_audit:
-                    self.shared_preview_model, self.shared_preview_context = preview_candidate
+                # Research cannot replace the active preview; explicit registry approval is required.
             if candidate is not None:
                 await self._log_decision(DecisionEvent(
                     symbol="EVOLUTION", category="EVOLUTION", tag=f"WFO {candidate.status}",
@@ -1907,6 +1924,60 @@ class TradingOrchestrator:
         finally:
             self.evolution_running = False
             self.training_phase = None
+
+    async def _load_shared_bundle(self, manifest: dict) -> SharedReturnModel:
+        if manifest.get("kind") != "SHARED_PREVIEW_ONLY" or manifest.get("activation_allowed") is not False:
+            raise ValueError("Invalid shared manifest")
+        artifact_id = manifest["artifact_id"]
+        if len(artifact_id) != 32 or any(c not in "0123456789abcdef" for c in artifact_id):
+            raise ValueError("Invalid artifact identity")
+        evidence = await self.db.load_learning_dataset(manifest["evidence_id"])
+        payload = {k: v for k, v in evidence.items() if k != "dataset_id"}
+        if fingerprint(payload) != manifest["evidence_id"] or payload["manifest"] != {
+            k: v for k, v in manifest.items() if k != "evidence_id"
+        }:
+            raise ValueError("Research evidence mismatch")
+        report = evidence["report"]
+        if report["status"] != "RESEARCH_PASS" or report["activation_allowed"] is not False:
+            raise ValueError("Opportunity gate not passed")
+        if report["dataset_ids"] != manifest["dataset_ids"] or len(set(manifest["dataset_ids"])) != 3:
+            raise ValueError("Dataset identity mismatch")
+        for did in manifest["dataset_ids"]:
+            dataset = await self.db.load_learning_dataset(did)
+            await self._training_compute(validate_style_dataset, dataset)
+            if dataset["dataset_id"] != did or shared_config_hash(dataset["config"]) != manifest["config_hash"]:
+                raise ValueError("Dataset/config mismatch")
+        portfolio = await self.db.load_learning_dataset(manifest["portfolio_id"])
+        if (portfolio["report_id"] != manifest["portfolio_id"]
+                or fingerprint({k: v for k, v in portfolio.items() if k not in ("report_id", "dataset_id")}) != manifest["portfolio_id"]
+                or portfolio["status"] != "PORTFOLIO_RESEARCH_PASS"
+                or not portfolio["checks"] or not all(portfolio["checks"].values())
+                or portfolio["train_dataset_id"] != manifest["dataset_ids"][0]
+                or portfolio["cutoff_utc"] != manifest["not_before"]):
+            raise ValueError("Portfolio evidence mismatch")
+        path = Path(self.config.app.snapshots_dir) / f"ml_shared_research_{artifact_id}.pkl"
+        return await self._training_compute(read_shared_research, path, manifest)
+
+    def _install_shared_preview(self, model=None, manifest=None, error=None) -> None:
+        self.shared_preview_model = model
+        self.shared_preview_context = dict(manifest or {})
+        self.shared_registry_error = error
+        self.shared_previews.clear()
+
+    async def _restore_shared_preview(self) -> None:
+        manifest = self.gate.active_snapshot.shared_research
+        self._install_shared_preview()
+        if manifest is None:
+            return
+        try:
+            if shared_config_hash(self.config.model_dump(mode="json")) != manifest["config_hash"]:
+                raise ValueError("Config mismatch")
+            model = await self._load_shared_bundle(manifest)
+        except Exception:
+            logging.getLogger(__name__).exception("Shared registry restore rejected")
+            self._install_shared_preview(error="SHARED_SNAPSHOT_INVALID")
+            return
+        self._install_shared_preview(model, manifest)
 
     def _version_model_path(self, version_id: str) -> str:
         safe = "".join(ch if (ch.isalnum() or ch in ".-_") else "_" for ch in version_id)
@@ -1929,6 +2000,18 @@ class TradingOrchestrator:
         async with self._champion_lock:
             gate = deepcopy(self.gate)
             candidate = gate.active_challenger
+            shared_model = None
+            manifest = candidate.shared_research if candidate else None
+            if manifest is not None:
+                if candidate.status != "PENDING_APPROVAL" or candidate.parent_version_id != gate.active_snapshot.version_id:
+                    return None
+                if shared_config_hash(self.config.model_dump(mode="json")) != manifest["config_hash"]:
+                    return None
+                try:
+                    shared_model = await self._load_shared_bundle(manifest)
+                except Exception:
+                    logging.getLogger(__name__).exception("Shared candidate approval rejected")
+                    return None
             snapshot = gate.promote_active_challenger(note=note, current_equity=self.account.equity)
             if snapshot is None:
                 return None
@@ -1941,6 +2024,7 @@ class TradingOrchestrator:
             self.apply_champion_config(gate.active_config)
             self.shadow_ml_labeler = None
             self.shadow_suite = None
+            self._install_shared_preview(shared_model, manifest)
             return snapshot
 
     async def reject_active_challenger(self, reason: str) -> bool:
@@ -1957,6 +2041,8 @@ class TradingOrchestrator:
 
     async def _commit_rollback(self, gate: ChampionChallengerGate, version_id: str) -> None:
         ml = self._read_version_models(version_id)
+        manifest = gate.active_snapshot.shared_research
+        shared_model = await self._load_shared_bundle(manifest) if manifest is not None else None
         candidate = gate.active_challenger
         if candidate is not None:
             gate.reject_active_challenger("Champion changed during Shadow Arena")
@@ -1965,6 +2051,8 @@ class TradingOrchestrator:
         self.ml_labeler = ml
         self.apply_champion_config(gate.active_config)
         self.shadow_suite = None
+        self.shadow_ml_labeler = None
+        self._install_shared_preview(shared_model, manifest)
 
     async def _check_champion_rollback(self) -> Any:
         async with self._champion_lock:

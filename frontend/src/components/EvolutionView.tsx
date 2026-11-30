@@ -79,7 +79,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
                   disabled={cand.status !== 'PENDING_APPROVAL'}
                   title={
                     cand.status === 'PENDING_APPROVAL'
-                      ? 'Promote this validated Challenger (config + ML weights) to Champion'
+                      ? (cand.shared_research ? 'Approve research preview only — no execution authority' : 'Promote this validated Challenger (config + ML weights) to Champion')
                       : `Must finish Live Shadow Arena first (${cand.shadow_trades} shadow trades so far)`
                   }
                   onClick={async () => {
@@ -94,7 +94,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
                   className="px-2.5 py-1 rounded bg-[#10B981] text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Check className="w-3.5 h-3.5" />{' '}
-                  {cand.status === 'PENDING_APPROVAL' ? 'Approve & Promote' : `Shadowing (${cand.shadow_trades})`}
+                  {cand.status === 'PENDING_APPROVAL' ? (cand.shared_research ? 'Approve Preview' : 'Approve & Promote') : `Shadowing (${cand.shadow_trades})`}
                 </button>
                 <button
                   onClick={async () => {
@@ -110,7 +110,15 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
             )}
           </div>
 
-          {cand ? (
+          {cand?.shared_research ? (
+            <div className="cockpit-sub rounded p-3 space-y-2 text-xs">
+              <b>Shared-return research candidate</b>
+              <p>Offline opportunity and portfolio gates passed. Forward Shadow Arena validation is still pending.</p>
+              <p className="mono break-all">Artifact: {cand.shared_research.artifact_id}</p>
+              <p className="mono break-all">Evidence: {cand.shared_research.evidence_id}</p>
+              <p className="text-[#8A9BB5]">Approval selects a persistent research preview only. Automatic broker entries remain locked.</p>
+            </div>
+          ) : cand ? (
             <>
               <table className="w-full text-xs text-left border-collapse mono">
                 <thead>
@@ -157,6 +165,7 @@ export const EvolutionView: React.FC<Props> = ({ onToast }) => {
                     <span className={`px-1.5 py-0.5 rounded font-bold ${s.status === 'ACTIVE' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-[#3B82F6]/15 text-[#3B82F6]'}`}>{human(s.status)}</span>
                   </div>
                   <div className="text-[#8A9BB5] mt-0.5">{s.note}</div>
+                  {s.shared_research && <p className="text-[#8A9BB5]">Shared ML · preview only</p>}
                 </div>
                 {s.status !== 'ACTIVE' && (
                   <button

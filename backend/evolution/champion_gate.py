@@ -150,10 +150,27 @@ class ChampionChallengerGate:
         self.challenger_history.insert(0, cand)
         return cand
 
+    def submit_shared_research(self, config: TradingConfig, manifest: dict) -> ChallengerCandidate:
+        """Offline-pass candidate for explicit preview approval only; no execution authorization."""
+        if self.active_challenger is not None:
+            raise ValueError("Candidate already in review")
+        if manifest.get("kind") != "SHARED_PREVIEW_ONLY" or manifest.get("activation_allowed") is not False:
+            raise ValueError("Invalid research manifest")
+        cand = ChallengerCandidate(
+            version_id=f"shared-{uuid4().hex[:16]}-cand",
+            parent_version_id=self.active_snapshot.version_id,
+            source="SHARED_RETURN", status="PENDING_APPROVAL",
+            config_snapshot=config.model_dump(mode="json"), shared_research=manifest,
+        )
+        self.active_challenger = cand
+        self.challenger_history.insert(0, cand)
+        return cand
+
     def record_shadow_trade(self, trade: TradeRecord) -> str | None:
         """Record a live Shadow Arena trade for the active Challenger; returns status transition if ready."""
         if (
             self.active_challenger is None or self.active_challenger.status != "SHADOWING"
+            or self.active_challenger.shared_research is not None
             or not trade.is_shadow or trade.version_id != self.active_challenger.version_id
             or any(previous.trade_id == trade.trade_id for previous in self._shadow_trades_for_challenger)
         ):
@@ -213,6 +230,7 @@ class ChampionChallengerGate:
             config_snapshot=new_cfg.model_dump(mode="json"),
             oos_metrics=cand.oos_metrics,
             note=note,
+            shared_research=cand.shared_research,
             live_trades_since_promo=0,
             live_peak_equity=current_equity,
             live_max_dd_pct=0.0,

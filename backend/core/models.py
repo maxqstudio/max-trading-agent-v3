@@ -329,7 +329,7 @@ class BacktestMetrics(BaseModel):
 class ChallengerCandidate(BaseModel):
     version_id: str
     parent_version_id: str
-    source: Literal["WFO", "LLM_REFLECTION", "HYBRID"] = "HYBRID"
+    source: Literal["WFO", "LLM_REFLECTION", "HYBRID", "SHARED_RETURN"] = "HYBRID"
     created_at_ms: int = Field(default_factory=utc_now_ms)
     status: Literal["CANDIDATE", "REJECTED", "SHADOWING", "PENDING_APPROVAL", "PROMOTED", "ROLLED_BACK"] = "CANDIDATE"
     patches: list[ParameterPatch] = Field(default_factory=list)
@@ -342,6 +342,7 @@ class ChallengerCandidate(BaseModel):
     shadow_max_dd_pct: float = 0.0
     rejection_reason: str = ""
     reflection_id: str | None = None
+    shared_research: dict[str, Any] | None = None
 
 
 class ChampionSnapshot(BaseModel):
@@ -354,3 +355,4 @@ class ChampionSnapshot(BaseModel):
     live_trades_since_promo: int = 0
     live_peak_equity: float = 10000.0
     live_max_dd_pct: float = 0.0
+    shared_research: dict[str, Any] | None = None

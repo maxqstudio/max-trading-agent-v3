@@ -147,3 +147,80 @@ def test_policy_tie_is_normal_and_invalid_inputs_fail_closed():
         def predict(self, features):
             raise ValueError("bad inference")
     assert predict_style_action(Broken(), [{**r, "features": []} for r in rows])["reason"] == "MODEL_PREDICTION_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_shared_registry_approval_restart_rollback_and_tamper(tmp_path):
+    import hashlib
+    from backend.core.config import TradingConfig, EnvSettings
+    from backend.engine.orchestrator import TradingOrchestrator
+    from backend.storage.database import Database
+    from backend.evolution.meta_labeler import shared_config_hash
+
+    cfg = TradingConfig()
+    cfg.app.database_path = str(tmp_path / "registry.db")
+    cfg.app.snapshots_dir = str(tmp_path / "snaps")
+    cfg.app.kill_switch_path = str(tmp_path / "kill.json")
+    env = EnvSettings(bridge_auth_token="a"*32, control_api_token="b"*32)
+    db = Database(cfg.app.database_path)
+    await db.connect()
+    try:
+        orch = TradingOrchestrator(cfg, env, db)
+        await orch.initialize_from_storage()
+        initial = orch.gate.active_snapshot.version_id
+        data = [dataset(10000, 160), dataset(30000, 40), dataset(40000, 40)]
+        for d in data:
+            d["config"] = cfg.model_dump(mode="json")
+            signed(d)
+            await db.save_learning_dataset(d)
+        with threadpool_limits(limits=1):
+            model, report = train_shared_return(*data)
+            assert report["status"] == "RESEARCH_PASS"
+            artifact_id = "a"*32
+            path = tmp_path / "snaps" / f"ml_shared_research_{artifact_id}.pkl"
+            model.save_research(path)
+            portfolio = {"status": "PORTFOLIO_RESEARCH_PASS", "checks": {"fixture": True},
+                         "train_dataset_id": data[0]["dataset_id"], "cutoff_utc": data[2]["cutoff"]}
+            portfolio["report_id"] = fingerprint(portfolio)
+            await db.save_learning_dataset({**portfolio, "dataset_id": portfolio["report_id"]})
+            manifest = {"kind": "SHARED_PREVIEW_ONLY", "activation_allowed": False,
+                        "artifact_id": artifact_id, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                        "dataset_ids": report["dataset_ids"], "train_pairs": model.train_pairs,
+                        "portfolio_id": portfolio["report_id"], "config_hash": shared_config_hash(cfg.model_dump(mode="json")),
+                        "specs": {}, "server_offset_sec": 0, "reference_equity": 10000.,
+                        "slippage_points": 2., "not_before": data[2]["cutoff"]}
+            evidence = {"manifest": manifest, "report": report}
+            evidence_id = fingerprint(evidence)
+            await db.save_learning_dataset({**evidence, "dataset_id": evidence_id})
+            manifest = {**manifest, "evidence_id": evidence_id}
+            cand = orch.gate.submit_shared_research(cfg, manifest)
+            await db.save_challenger(cand)
+            assert orch.shared_preview_model is None
+            assert cand.shadow_trades == 0
+            original = path.read_bytes()
+            path.write_bytes(b"invalid")
+            assert await orch.promote_active_challenger() is None
+            assert orch.gate.active_snapshot.version_id == initial
+            path.write_bytes(original)
+            promoted = await orch.promote_active_challenger()
+            assert promoted is not None and promoted.shared_research == manifest
+            assert orch.shared_preview_model.trained
+            x = [row["features"] for row in data[2]["rows"]]
+            expected = model.predict(x)
+            reborn = TradingOrchestrator(cfg, env, db)
+            await reborn.initialize_from_storage()
+            assert reborn.gate.active_snapshot.version_id == promoted.version_id
+            np.testing.assert_array_equal(reborn.shared_preview_model.predict(x), expected)
+            assert reborn.shared_preview_view("XAUUSD")["execution_allowed"] is False
+            path.write_bytes(b"invalid")
+            broken = TradingOrchestrator(cfg, env, db)
+            await broken.initialize_from_storage()
+            assert broken.shared_preview_model is None
+            assert broken.shared_preview_view("XAUUSD")["reason"] == "SHARED_SNAPSHOT_INVALID"
+            restored = await reborn.rollback_champion(initial)
+            assert restored is not None and reborn.shared_preview_model is None
+            path.write_bytes(original)
+            assert await reborn.rollback_champion(promoted.version_id)
+            np.testing.assert_array_equal(reborn.shared_preview_model.predict(x), expected)
+    finally:
+        await db.close()

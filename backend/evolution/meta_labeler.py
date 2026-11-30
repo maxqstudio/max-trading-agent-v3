@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import pickle
+import hashlib
+import io
 import math
 from collections import defaultdict
 from pathlib import Path
@@ -296,6 +298,36 @@ class SharedReturnModel:
                          "dataset_id": self.dataset_id, "model": self.model,
                          "train_pairs": self.train_pairs, "style_means": self.style_means}, fh)
         tmp.replace(p)
+
+
+def shared_config_hash(config: dict) -> str:
+    # Registry version is bookkeeping, not a model feature or risk parameter.
+    from copy import deepcopy
+    normalized = deepcopy(config)
+    normalized.get("app", {}).pop("version", None)
+    return fingerprint(normalized)
+
+
+def read_shared_research(path: Path, manifest: dict) -> SharedReturnModel:
+    """Only load a trusted local artifact bound to the persisted registry digest."""
+    if manifest.get("kind") != "SHARED_PREVIEW_ONLY" or manifest.get("activation_allowed") is not False:
+        raise ValueError("Invalid shared research manifest")
+    blob = path.read_bytes()
+    if hashlib.sha256(blob).hexdigest() != manifest["sha256"]:
+        raise ValueError("Shared snapshot digest mismatch")
+    state = pickle.load(io.BytesIO(blob))  # trusted locally produced, digest-bound snapshot
+    if (state.get("kind") != "RESEARCH_ONLY" or state.get("schema") != STYLE_FEATURE_SCHEMA
+            or state.get("dataset_id") != manifest["dataset_ids"][0]
+            or state.get("train_pairs") != manifest["train_pairs"]
+            or not isinstance(state.get("model"), HistGradientBoostingRegressor)
+            or state["model"].n_features_in_ != len(STYLE_FEATURE_NAMES)):
+        raise ValueError("Incompatible shared snapshot")
+    model = SharedReturnModel()
+    model.model = state["model"]
+    model.dataset_id = state["dataset_id"]
+    model.train_pairs = state["train_pairs"]
+    model.style_means = state["style_means"]
+    return model
 
 
 def choose_style(predictions, candidates) -> dict:

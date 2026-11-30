@@ -151,7 +151,7 @@ def create_app(orchestrator: TradingOrchestrator) -> FastAPI:
                 status_code=400,
                 detail=f"Challenger {cand.version_id} is still {cand.status} ({cand.shadow_trades}/{min_req} shadow trades) — must pass Shadow Arena before promotion",
             )
-        snap = await orchestrator.promote_active_challenger(note="Approved from Quant Cockpit Dashboard")
+        snap = await orchestrator.promote_active_challenger(note="Approved shared research preview only" if cand.shared_research else "Approved from Quant Cockpit Dashboard")
         if snap is None:
             raise HTTPException(status_code=400, detail="Challenger could not be promoted")
         return {"promoted": snap.model_dump(mode="json")}
