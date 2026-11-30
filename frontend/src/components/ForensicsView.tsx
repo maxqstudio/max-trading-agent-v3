@@ -69,7 +69,7 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
                 <th className="py-1.5 px-2">Strategy / Regime</th>
                 <th className="py-1.5 px-2">Side</th>
                 <th className="py-1.5 px-2">MAE / MFE</th>
-                <th className="py-1.5 px-2">ML</th>
+                <th className="py-1.5 px-2" title="Legacy binary-confidence field. Shared ML uses expected net R and is shown on AI Brain.">Legacy ML</th>
                 <th className="py-1.5 pl-2 text-right">Net P&L (R)</th>
               </tr>
             </thead>
@@ -84,12 +84,12 @@ export const ForensicsView: React.FC<{ symbols: string[] }> = ({ symbols }) => {
                     <React.Fragment key={t.trade_id}>
                       <tr onClick={() => setExpanded(isOpen ? null : t.trade_id)} className="cursor-pointer hover:bg-[#121B2B]">
                         <td className="py-2 pr-2 mono text-[#8A9BB5]">{t.trade_id}</td>
-                        <td className="py-2 px-2"><span className={`px-1.5 py-0.5 rounded font-bold ${t.is_shadow ? (t.version_id.endsWith('-raw') ? 'bg-[#A3E635]/20 text-[#A3E635]' : 'bg-[#8B5CF6]/20 text-[#8B5CF6]') : t.version_id === 'PAPER-HITRUN' ? 'bg-[#EC4899]/20 text-[#EC4899]' : t.version_id === 'PAPER-RAW-HITRUN' ? 'bg-[#38BDF8]/20 text-[#38BDF8]' : t.version_id === 'PAPER-RAW' ? 'bg-[#14B8A6]/20 text-[#14B8A6]' : t.version_id === 'PAPER' ? 'bg-[#F59E0B]/20 text-[#F59E0B]' : 'bg-[#3B82F6]/20 text-[#3B82F6]'}`}>{t.is_shadow ? (t.version_id.endsWith('-raw') ? 'CHALLENGER RAW' : 'CHALLENGER') : t.version_id === 'PAPER-HITRUN' ? 'HIT&RUN' : t.version_id === 'PAPER-RAW-HITRUN' ? 'NO VETO H&R' : t.version_id === 'PAPER-RAW' ? 'NO VETO' : t.version_id === 'PAPER' ? 'NORMAL' : 'MT5'}</span></td>
+                        <td className="py-2 px-2"><span className={`px-1.5 py-0.5 rounded font-bold ${t.is_shadow ? (t.version_id.endsWith('-raw') ? 'bg-[#A3E635]/20 text-[#A3E635]' : 'bg-[#8B5CF6]/20 text-[#8B5CF6]') : t.version_id === 'PAPER-SHARED-ML' ? 'bg-[#06B6D4]/20 text-[#06B6D4]' : t.version_id === 'PAPER-HITRUN' ? 'bg-[#EC4899]/20 text-[#EC4899]' : t.version_id === 'PAPER-RAW-HITRUN' ? 'bg-[#38BDF8]/20 text-[#38BDF8]' : t.version_id === 'PAPER-RAW' ? 'bg-[#14B8A6]/20 text-[#14B8A6]' : t.version_id === 'PAPER' ? 'bg-[#F59E0B]/20 text-[#F59E0B]' : 'bg-[#3B82F6]/20 text-[#3B82F6]'}`}>{t.is_shadow ? (t.version_id.endsWith('-raw') ? 'CHALLENGER RAW' : 'CHALLENGER') : t.version_id === 'PAPER-SHARED-ML' ? 'SHARED ML' : t.version_id === 'PAPER-HITRUN' ? 'HIT&RUN' : t.version_id === 'PAPER-RAW-HITRUN' ? 'NO VETO H&R' : t.version_id === 'PAPER-RAW' ? 'NO VETO' : t.version_id === 'PAPER' ? 'NORMAL' : 'MT5'}</span></td>
                         <td className="py-2 px-2 mono font-bold">{t.symbol}</td>
                         <td className="py-2 px-2">{human(t.strategy_id)} <span className="text-[#8A9BB5]">• {human(t.regime)}</span></td>
                         <td className={`py-2 px-2 mono font-bold ${t.side === 'BUY' ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{t.side}</td>
                         <td className="py-2 px-2 mono"><span className="text-[#EF4444]">{t.mae_r.toFixed(2)}R</span> / <span className="text-[#10B981]">+{t.mfe_r.toFixed(2)}R</span></td>
-                        <td className="py-2 px-2 mono">{Math.round(t.ml_confidence * 100)}%</td>
+                        <td className="py-2 px-2 mono" title={t.version_id === 'PAPER-SHARED-ML' ? 'Shared ML predicts expected net R; it is not a binary probability.' : undefined}>{t.version_id === 'PAPER-SHARED-ML' || t.ml_confidence === 0.5 ? '—' : `${Math.round(t.ml_confidence * 100)}%`}</td>
                         <td className={`py-2 pl-2 text-right mono font-bold ${win ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>{win ? '+' : ''}${t.pnl_money.toFixed(2)} ({win ? '+' : ''}{t.pnl_r.toFixed(2)}R)</td>
                       </tr>
                       {isOpen && (

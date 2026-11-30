@@ -1,4 +1,4 @@
-"""Side-by-side comparison of the paper books (Normal vs Hit & Run) and the real MT5 account."""
+"""Side-by-side comparison of baseline, Shared ML paper, shadow, and MT5 accounts."""
 
 from __future__ import annotations
 
@@ -49,7 +49,6 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
     @api.get("/paper/compare")
     async def compare() -> dict[str, Any]:
         start = orch.config.paper.start_equity
-        ai_cost = 0.0  # no external AI calls in Lite runtime
         rows = []
         for name, version in PAPER_BOOKS.items():
             book = orch.paper_books[name]
@@ -91,8 +90,8 @@ def register_paper_routes(api: APIRouter, orch: TradingOrchestrator) -> None:
         return {
             "rows": rows,
             "challengers": challengers,
-            "ai_cost_today_usd": ai_cost,
-            "note": "Full 2x2 matrix: Normal & Hit & Run trade only setups approved by deterministic filters; Raw (Normal) & Raw (Hit & Run) open every risk-approved setup.",
+            "shared_ml": orch.shared_model_status(),
+            "note": "Four quant baselines remain independent: Normal, Fixed Hit & Run, Raw Normal, and Raw Fixed Hit & Run. Shared ML opens only its selected paper action when a valid research model is available; it cannot dispatch MT5 orders.",
             "learning": {
                 "adaptive": False,  # old selector is comparison-only, not an MT5 decision
                 "min_samples": orch.exit_selector.min_samples,

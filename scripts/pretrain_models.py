@@ -95,7 +95,7 @@ def _train(args: argparse.Namespace) -> str:
             await db.close()
 
     result = asyncio.run(audit())
-    if result["status"] != "completed":
+    if result["status"] not in {"completed", "INSUFFICIENT_COVERAGE"} or "audit" not in result:
         raise ValueError(result.get("message", result["status"]))
     report = csv_summary + result["audit"]["markdown_report"]
     if args.report_out:
@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--snapshots-dir", default="data/snapshots", help="Directory to read Champion baselines")
     parser.add_argument("--config", default="config/default.yaml", help="Path to YAML config (default: config/default.yaml)")
     parser.add_argument("--csv-dir", default=None, help="Optional folder of MT5 History Center CSV/TSV files to import")
-    parser.add_argument("--window-bars", type=int, default=0, help="M1 bars per symbol (0 = config train_window_bars)")
+    parser.add_argument("--window-bars", type=int, default=0, help="Legacy minimum M1 read size; WFO uses all available local history")
     parser.add_argument("--dry-run", action="store_true", help="Compatibility flag. CLI runs are audit-only.")
     parser.add_argument("--report-out", default=None, help="Optional file path to save the Markdown audit report")
     return parser

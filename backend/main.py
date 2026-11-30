@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import contextlib
 import multiprocessing
+import time
+import logging
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -72,11 +74,22 @@ def build_runtime(sim_mode: bool = False, config_path: str = "config/default.yam
 
         # Scheduled self-improvement loop
         async def _evolution_scheduler() -> None:
+            interval_sec = max(300, orchestrator.config.evolution.schedule_interval_minutes * 60)
+            next_ms = int(orchestrator.training_state.get("next_scheduled_training_ms") or 0)
+            if next_ms <= 0:
+                next_ms = int(time.time() * 1000) + interval_sec * 1000
+                await orchestrator.persist_training_state(next_scheduled_training_ms=next_ms)
             while True:
-                interval_sec = max(300, orchestrator.config.evolution.schedule_interval_minutes * 60)
-                await asyncio.sleep(interval_sec)
-                with contextlib.suppress(Exception):
-                    await orchestrator.run_evolution_cycle()
+                remaining = max(0.0, (next_ms - int(time.time() * 1000)) / 1000)
+                if remaining:
+                    await asyncio.sleep(min(remaining, 60.0))
+                    continue
+                next_ms = int(time.time() * 1000) + interval_sec * 1000
+                await orchestrator.persist_training_state(next_scheduled_training_ms=next_ms)
+                try:
+                    await orchestrator.run_evolution_cycle(scheduled=True)
+                except Exception:
+                    logging.getLogger(__name__).exception("Scheduled Shared ML research failed")
 
         bg_tasks.append(asyncio.create_task(_evolution_scheduler()))
 

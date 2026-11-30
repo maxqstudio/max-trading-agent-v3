@@ -88,6 +88,7 @@ class ExperienceConfig(BaseModel):
 
 class EvolutionConfig(BaseModel):
     schedule_interval_minutes: int = 1440  # 24h retrain cadence (reduces multiple-testing selection bias)
+    min_new_paired_experiences: int = 10
     min_bars_for_wfo: int = 220
     oos_min_trades: int = 20
     oos_min_profit_factor: float = 1.20

@@ -96,5 +96,5 @@ def test_training_window_reads_days_of_bars_from_database(tmp_path: Path):
         return sym, out
 
     sym, out = asyncio.run(go())
-    assert len(out[sym]) == 3000  # much more than the 600-bar live buffer
+    assert len(out[sym]) == 3500  # WFO sees all locally available history, not only the live buffer
     assert out[sym][-1].timestamp == max(b.timestamp for b in out[sym])

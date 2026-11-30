@@ -206,8 +206,10 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     ) == 0
     dry_report = capsys.readouterr().out
     assert not dry_snapshots.exists()
-    assert "Shared ML — Training & OOS Audit" in dry_report
+    assert "Shared ML: Training & OOS Audit" in dry_report
     assert "Data Coverage" in dry_report
+    assert "INSUFFICIENT_COVERAGE" in dry_report
+    assert "Model fitting: not attempted" in dry_report
     assert "1D-CNN" not in dry_report
     assert "Calibrated ML Meta-Labeler" not in dry_report
     assert "Paired Normal / Fixed Hit & Run dataset" in dry_report
@@ -229,7 +231,8 @@ def test_cli_runs_audit_without_writing_champion_models(tmp_path: Path, monkeypa
     train_report = capsys.readouterr().out
     assert not (live_snapshots / "dl_champion.npz").exists()
     assert not (live_snapshots / "ml_champion.pkl").exists()
-    for field in ("Shared expected-return model", "Complete pairs", "Pairs train / validation / final holdout", "No authority"):
+    for field in ("Shared ML: Training & OOS Audit", "INSUFFICIENT_COVERAGE", "Walk-forward folds: 0",
+                  "Model fitting: not attempted", "No broker or Champion authority"):
         assert field in train_report
 
 
@@ -350,12 +353,11 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert run_dry.status_code == 200, run_dry.text
         assert database_dump() == before_dry_run
         payload = run_dry.json()
-        assert payload["status"] == "completed"
-        assert payload["paired_dataset"]["status"] == "RESEARCH_ONLY"
-        assert payload["paired_dataset"]["persisted"] is False
-        assert payload["shared_return"]["activation_allowed"] is False
-        assert payload["shared_return"]["artifact_saved"] is False
-        assert payload["shared_return"]["status"] in {"INSUFFICIENT_EVIDENCE", "INSUFFICIENT_TIME_COVERAGE"}
+        assert payload["status"] == "INSUFFICIENT_COVERAGE"
+        assert payload["walk_forward"]["status"] == "INSUFFICIENT_COVERAGE"
+        assert payload["audit"]["status"] == "INSUFFICIENT_COVERAGE"
+        assert payload["audit"]["coverage"][0]["symbol"] == "XAUUSD"
+        assert "shared_return" not in payload
         assert not list((tmp_path / "snaps").glob("ml_shared_research_*.pkl"))
         assert "dl" not in payload["audit"]
         assert "ml" not in payload["audit"]
@@ -373,11 +375,9 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
             json={"window_bars": 520, "dry_run": False, "force": False},
         )
         assert run_save.status_code == 200, run_save.text
-        assert run_save.json()["learning_dataset"]["dataset_id"] == payload["learning_dataset"]["dataset_id"]
-        paired = run_save.json()["paired_dataset"]
-        assert paired["persisted"] is True and paired["dataset_id"] == payload["paired_dataset"]["dataset_id"]
-        stored = asyncio.run(db.load_learning_dataset(paired["dataset_id"]))
-        assert len(stored["rows"]) == 2 * paired["complete_pairs"]
+        assert run_save.json()["status"] == "INSUFFICIENT_COVERAGE"
+        assert run_save.json()["walk_forward"]["status"] == "INSUFFICIENT_COVERAGE"
+        assert run_save.json()["audit"]["status"] == "INSUFFICIENT_COVERAGE"
         assert not (tmp_path / "snaps" / "dl_champion.npz").exists()
         assert not (tmp_path / "snaps" / "ml_champion.pkl").exists()
 
@@ -386,10 +386,7 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         assert "dl_champion" not in st_after
         assert st_after["shared_champion"]["trained"] is False
         assert st_after["experiences"]["with_features"] == 0
-        assert run_save.json()["challenger_status"] == "SHARED_RESEARCH_NOT_PASSED"
-        assert run_save.json()["challenger"] is None
-        assert run_save.json()["shared_return"]["activation_allowed"] is False
-        assert run_save.json()["shared_return"]["artifact_saved"] is False
+        assert orch.training_state["status"] == "INSUFFICIENT_COVERAGE"
         assert orch.shared_preview_model is None
         assert orch.gate.active_challenger is None
 
@@ -399,11 +396,8 @@ def test_research_api_import_csv_and_run_audit(tmp_path: Path, monkeypatch) -> N
         response = client.post("/api/research/run", headers=headers, json={"window_bars": 520})
         assert response.status_code == 200, response.text
         staged = response.json()
-        assert staged["challenger_status"] == "SHARED_RESEARCH_NOT_PASSED"
-        assert staged["challenger"] is None
-        assert staged["shared_return"]["status"] in {"INSUFFICIENT_EVIDENCE", "INSUFFICIENT_TIME_COVERAGE"}
-        assert staged["shared_return"]["activation_allowed"] is False
-        assert staged["shared_return"]["artifact_saved"] is False
+        assert staged["status"] == "INSUFFICIENT_COVERAGE"
+        assert staged["walk_forward"]["status"] == "INSUFFICIENT_COVERAGE"
         assert not list((tmp_path / "snaps").glob("ml_shared_research_*.pkl"))
         assert not list((tmp_path / "snaps").glob("ml_lite_*.pkl"))
         assert not list((tmp_path / "snaps").glob("dl_*.npz"))

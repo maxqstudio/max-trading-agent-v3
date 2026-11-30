@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter, defaultdict
 from typing import Any, Sequence
 
 import numpy as np
@@ -12,12 +13,24 @@ from backend.core.models import TradeRecord, utc_now_ms
 from backend.features.dataset import META_FEATURE_NAMES
 from backend.core.config import ExperienceConfig
 from backend.evolution.experience_integrity import (
-    FEATURE_SCHEMA, EXPERIENCE_COLUMNS, opportunity_id, build_dataset,
-    dataset_arrays, canonical_outcome, select_training_rows,
+    FEATURE_SCHEMA, STYLE_FEATURE_NAMES, STYLE_FEATURE_SCHEMA, EXPERIENCE_COLUMNS, opportunity_id, build_dataset,
+    dataset_arrays, canonical_outcome, fingerprint, select_training_rows,
 )
 from backend.storage.database import Database
 
 ALL_SOURCES: tuple[str, ...] = ("LIVE", "PAPER", "SHADOW", "BACKTEST")
+
+
+def new_paired_opportunities_after_watermark(
+    rows: Sequence[dict[str, Any]], watermark: int, watermark_opportunities: set[str],
+) -> set[str]:
+    """Count pairs closed after a persisted timestamp, including same-second arrivals."""
+    return {
+        str(row["opportunity_id"])
+        for row in rows
+        if int(row["close_time_utc"]) > watermark
+        or (int(row["close_time_utc"]) == watermark and str(row["opportunity_id"]) not in watermark_opportunities)
+    }
 
 
 class UnifiedExperienceHub:
@@ -46,17 +59,45 @@ class UnifiedExperienceHub:
         src = source.upper()
         w = self.weight_for(src)
         feat_list = []
+        provenance = dict(trade.learning_context)
+        schema = provenance.get("feature_schema", FEATURE_SCHEMA if features is not None else "unknown")
+        expected_features = len(STYLE_FEATURE_NAMES) if schema == STYLE_FEATURE_SCHEMA else len(META_FEATURE_NAMES)
         if features is not None:
             vector = np.asarray(features, dtype=np.float64)
-            if vector.shape == (len(META_FEATURE_NAMES),) and np.isfinite(vector).all():
+            if vector.shape == (expected_features,) and np.isfinite(vector).all():
                 feat_list = vector.tolist()
+        label_r = float(trade.pnl_r)
+        if schema == STYLE_FEATURE_SCHEMA:
+            style_experience = provenance.get("shared_style_experience", {})
+            try:
+                planned_loss = float(style_experience["planned_loss"])
+                if (style_experience.get("feature_schema") != STYLE_FEATURE_SCHEMA
+                        or not np.isfinite(planned_loss) or planned_loss <= 0
+                        or not feat_list):
+                    feat_list = []
+                else:
+                    label_r = float(trade.pnl_money) / planned_loss
+            except (KeyError, TypeError, ValueError, OverflowError):
+                feat_list = []
         if not 0 < trade.open_time <= trade.close_time:
             raise ValueError("Experience requires chronological closed timestamps")
         if not np.isfinite([trade.pnl_r, trade.pnl_money, trade.mae_r, trade.mfe_r]).all():
             raise ValueError("Experience requires finite outcomes")
-        provenance = dict(trade.learning_context)
         if src == "LIVE":
             provenance["broker_verified"] = trade.broker_verified
+        if schema == STYLE_FEATURE_SCHEMA and feat_list:
+            close_snapshot = provenance.get("actual_close", {})
+            provenance["actual_close"] = {
+                "close_time_utc": int(trade.close_time),
+                "realized_net_money": float(trade.pnl_money),
+                "realized_net_r": float(close_snapshot.get("realized_net_r", label_r)),
+                "commission": float(close_snapshot.get("commission", abs(float(trade.commission)))),
+                "spread_points": float(close_snapshot.get("spread_points", trade.spread_at_entry)),
+                "spread_points_at_entry": float(trade.spread_at_entry),
+                "slippage_points": float(close_snapshot.get("slippage_points", trade.slippage_points)),
+                "mfe_r": float(trade.mfe_r), "mae_r": float(trade.mae_r),
+                "exit_reason": str(trade.exit_reason),
+            }
         decision = int(provenance.get("decision_time_utc", trade.open_time // 60 * 60))
         if not 0 <= decision <= trade.open_time:
             raise ValueError("Decision timestamp follows entry")
@@ -65,7 +106,6 @@ class UnifiedExperienceHub:
         provenance.setdefault("model_version", trade.version_id)
         provenance.setdefault("config_hash", "unknown")
         provenance.setdefault("execution_spec", None)
-        schema = provenance.get("feature_schema", FEATURE_SCHEMA if feat_list else "unknown")
         oid = opportunity_id(trade.symbol, trade.strategy_id, trade.side.value, decision)
         row = (
             "",
@@ -77,7 +117,7 @@ class UnifiedExperienceHub:
             trade.side.value,
             int(trade.open_time),
             int(trade.close_time),
-            float(trade.pnl_r),
+            float(label_r),
             float(trade.pnl_money),
             float(trade.mae_r),
             float(trade.mfe_r),
@@ -211,3 +251,128 @@ class UnifiedExperienceHub:
                 break
             cursor = (oldest["open_time"], oldest["exp_id"])
         return list(unique.values())
+
+    async def paired_style_dataset(
+        self, *, cutoff: int, start_utc: int | None = None, limit: int = 20_000,
+        reference_equity: float = 10_000.0,
+    ) -> dict[str, Any]:
+        """Build same-opportunity Normal / Hit & Run pairs from completed paper outcomes.
+
+        Only the raw Normal and raw Fixed Hit & Run books form the training pair. Filtered books
+        are comparison duplicates and are deliberately excluded from that same opportunity.
+        Missing books, malformed snapshots, duplicates, and unfinished outcomes are never filled.
+        """
+        if cutoff <= 0 or limit <= 0 or not np.isfinite(reference_equity) or reference_equity <= 0:
+            raise ValueError("Invalid paired experience snapshot boundary")
+        stored = await self.db.list_experiences(
+            sources=["PAPER", "SHADOW", "BACKTEST"], with_features_only=True,
+            train_cut=cutoff, limit=limit,
+        )
+        rejected = Counter()
+        groups: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+        by_source, by_symbol = Counter(), Counter()
+        eligible_rows = 0
+        max_close_time = 0
+        for raw in stored:
+            if raw.get("feature_schema") != STYLE_FEATURE_SCHEMA:
+                rejected["feature_schema"] += 1
+                continue
+            try:
+                provenance = json.loads(raw["provenance_json"])
+                snapshot = provenance["shared_style_experience"]
+                actual_close = provenance.get("actual_close", {})
+                style = str(snapshot["style"])
+                features = np.asarray(json.loads(raw["features_json"]), dtype=float)
+                planned_loss = float(snapshot["planned_loss"])
+                decision = int(snapshot["decision_time_utc"])
+                close = int(raw["close_time"])
+                open_time = int(raw["open_time"])
+                net_money = float(raw["pnl_money"])
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError, OverflowError):
+                rejected["malformed_snapshot"] += 1
+                continue
+            if (style not in ("normal", "hitrun") or snapshot.get("book") not in ("raw", "raw_hitrun")
+                    or snapshot.get("attribution") != "paper_raw_execution"
+                    or snapshot.get("feature_schema") != STYLE_FEATURE_SCHEMA
+                    or features.shape != (len(STYLE_FEATURE_NAMES),) or not np.isfinite(features).all()
+                    or not np.isfinite([planned_loss, net_money]).all() or planned_loss <= 0
+                    or not 0 < decision <= open_time < close < cutoff
+                    or (start_utc is not None and decision < start_utc)):
+                rejected["invalid_or_out_of_window"] += 1
+                continue
+            if features[-5] != float(style == "hitrun"):
+                rejected["style_feature_mismatch"] += 1
+                continue
+            try:
+                estimated_costs = snapshot.get("estimated_costs", {})
+                row = {
+                    "opportunity_id": str(raw["opportunity_id"]), "symbol": str(raw["symbol"]),
+                    "strategy_id": str(raw["strategy_id"]), "side": str(raw["side"]),
+                    "regime": str(raw["regime"]),
+                    "style": style, "decision_time_utc": decision, "open_time_utc": open_time,
+                    "close_time_utc": close, "entry": float(snapshot["entry_price"]),
+                    "sl": float(snapshot["sl"]), "tp": float(snapshot["tp"]),
+                    "volume": float(snapshot["volume"]), "planned_loss": planned_loss,
+                    "features": features.tolist(), "net_money": net_money,
+                    "net_r": net_money / planned_loss, "source": str(raw["source"]),
+                    "source_weight": self.weight_for(str(raw["source"])),
+                    "exit_reason": str(raw["exit_reason"]),
+                    "commission": float(actual_close.get("commission", estimated_costs.get("commission", 0.0))),
+                    "spread_points": float(actual_close.get("spread_points", raw["spread_points"])),
+                    "spread_points_at_entry": float(actual_close.get("spread_points_at_entry", raw["spread_points"])),
+                    "slippage_points": float(actual_close.get("slippage_points", estimated_costs.get("slippage_points", 0.0))),
+                    "mae_r": float(raw["mae_r"]), "mfe_r": float(raw["mfe_r"]),
+                    "model_version": str(snapshot.get("model_version", "")),
+                    "config_hash": str(snapshot.get("config_hash", "")),
+                    "data_provenance": snapshot.get("data_provenance", {}),
+                }
+            except (KeyError, TypeError, ValueError, OverflowError):
+                rejected["malformed_snapshot"] += 1
+                continue
+            groups[(row["source"], row["opportunity_id"])][style].append(row)
+            eligible_rows += 1
+            by_source[row["source"]] += 1
+            by_symbol[row["symbol"]] += 1
+            max_close_time = max(max_close_time, close)
+
+        pairs = []
+        incomplete = duplicate = 0
+        for (source, _), styles in groups.items():
+            if any(len(styles.get(style, [])) > 1 for style in ("normal", "hitrun")):
+                duplicate += 1
+                rejected["duplicate_opportunity_style"] += 1
+                continue
+            if set(styles) != {"normal", "hitrun"}:
+                incomplete += 1
+                rejected["incomplete_pair"] += 1
+                continue
+            normal, hitrun = styles["normal"][0], styles["hitrun"][0]
+            identity = ("symbol", "strategy_id", "side", "decision_time_utc", "open_time_utc")
+            if any(normal[key] != hitrun[key] for key in identity):
+                rejected["mismatched_pair"] += 1
+                continue
+            if normal["source"] != source or hitrun["source"] != source:
+                rejected["mixed_source_pair"] += 1
+                continue
+            pairs.append([normal, hitrun])
+
+        rows = [row for pair in pairs for row in pair]
+        rows.sort(key=lambda row: (row["decision_time_utc"], row["opportunity_id"], row["style"]))
+        paired_by_source = Counter(pair[0]["source"] for pair in pairs)
+        paired_by_symbol = Counter(pair[0]["symbol"] for pair in pairs)
+        diagnostics = {
+            "collected_rows": len(stored), "eligible_style_rows": eligible_rows,
+            "complete_pairs": len(pairs), "incomplete_pairs": incomplete,
+            "duplicate_pairs": duplicate, "rejected": dict(rejected),
+            "sources": dict(by_source), "symbols": dict(by_symbol),
+            "paired_by_source": dict(paired_by_source), "paired_by_symbol": dict(paired_by_symbol),
+            "max_close_time": max_close_time,
+        }
+        payload = {
+            "feature_schema": STYLE_FEATURE_SCHEMA, "feature_names": STYLE_FEATURE_NAMES,
+            "cutoff": cutoff, "start_utc": start_utc, "rows": rows, "diagnostics": diagnostics,
+            "reference_equity": float(reference_equity), "source": "PAPER_RAW_PAIRED_EXPERIENCE",
+            "config": {}, "server_offset_sec": 0,
+        }
+        payload["dataset_id"] = fingerprint(payload)
+        return payload

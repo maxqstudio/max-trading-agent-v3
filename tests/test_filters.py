@@ -12,7 +12,8 @@ import pytest
 
 from backend.core.config import EnvSettings, load_trading_config
 from backend.core.models import AccountState, Bar, BridgeSyncRequest, CalendarEvent, DLPrediction, MarketRegime, Side, TickSnapshot, utc_now_ms
-from backend.engine.filters import FilterLearner, decide, htf_bucket
+from backend.engine.filters import HTF_BUCKETS, FilterLearner, decide, htf_bucket
+from backend.engine.diagnostics import RejectionFunnel
 from backend.engine.orchestrator import TradingOrchestrator
 from backend.features.dataset import META_FEATURE_NAMES, extract_meta_features
 from backend.features.htf import alignment, htf_bias, htf_bias_series, session_of
@@ -83,6 +84,41 @@ def test_auto_mode_blocks_only_with_evidence():
     assert fl2.clearly_worse("htf:H1", "against")
 
 
+def test_market_scoped_filter_statistics_do_not_cross_veto_symbols():
+    fl = FilterLearner(min_samples=10)
+    for _ in range(12):
+        fl.record(0, -1, "london", -0.9, symbol="XAUUSD")
+        fl.record(0, 1, "london", 0.6, symbol="XAUUSD")
+    args = dict(htf_mode="auto", htf_timeframe="H1", session_mode="off", blocked_sessions=[],
+                m15=0, h1=-1, session="london")
+    assert fl.clearly_worse("htf:H1", "against", symbol="XAUUSD")
+    assert not fl.clearly_worse("htf:H1", "against", symbol="EURUSD")
+    assert decide(fl, symbol="XAUUSD", **args).code == "HTF_AGAINST"
+    assert decide(fl, symbol="EURUSD", **args).code == ""
+    eur_table = fl.table("htf:H1", HTF_BUCKETS, symbol="EURUSD")
+    against = next(row for row in eur_table if row["bucket"] == "against")
+    assert against["trades"] == 0
+    assert against["auto_fallback"] == "NO_VETO_UNTIL_MARKET_SAMPLE"
+    restored = FilterLearner(min_samples=10)
+    restored.load(fl.to_dict())
+    assert restored.clearly_worse("htf:H1", "against", symbol="XAUUSD")
+    assert not restored.clearly_worse("htf:H1", "against", symbol="EURUSD")
+
+
+def test_rejection_funnel_persists_and_separates_market_context():
+    funnel = RejectionFunnel()
+    funnel.record("EURUSD", "spread_atr_rejection", "SPREAD_ATR_GATE", strategy="ema_vwap_pullback",
+                  session="london", regime="TRENDING", count=3)
+    funnel.record("XAUUSD", "actual_paper_entry", "OPENED", strategy="band_reversion", book="raw")
+    restored = RejectionFunnel()
+    restored.load(funnel.to_dict())
+    rows = restored.view(symbol="EURUSD")
+    assert rows == [{"symbol": "EURUSD", "strategy": "ema_vwap_pullback", "session": "london",
+                     "regime": "TRENDING", "stage": "spread_atr_rejection", "reason": "SPREAD_ATR_GATE",
+                     "book": "", "count": 3}]
+    assert len(restored.view()) == 2
+
+
 def test_meta_features_append_context_and_old_models_still_work():
     from backend.evolution.meta_labeler import CalibratedMetaLabeler
     from sklearn.linear_model import LogisticRegression
@@ -92,7 +128,8 @@ def test_meta_features_append_context_and_old_models_still_work():
                            bb_width_pct_rank=0.5, body_atr_ratio=0.5)
     day = T0 - (T0 % 86400)
     v = extract_meta_features(sig, snap, 0.1, DLPrediction(), day + 13 * 3600, htf=(-1, 1))
-    assert len(v) == len(META_FEATURE_NAMES) == 46
+    assert len(v) == len(META_FEATURE_NAMES)
+    assert len(v) > 46
     assert list(v[24:29]) == [1.0, -1.0, 0.0, 1.0, 1.0]  # sell with M15 down, against H1 up, overlap session
     old = CalibratedMetaLabeler()
     old.model = LogisticRegression().fit(np.random.RandomState(0).rand(40, 24), [0, 1] * 20)
@@ -180,7 +217,7 @@ def test_no_veto_book_still_learns_when_a_filter_blocks(tmp_path: Path):
             await orch._update_paper_positions_on_tick(
                 TickSnapshot(symbol="XAUUSD", bid=2644.0, ask=2644.1, spread_points=10), int(utc_now_ms() // 1000)
             )
-            return orch.filter_learner.table("htf:H1", ("with", "neutral", "against")), await db.get_kv("filter_stats")
+            return orch.filter_learner.table("htf:H1", ("with", "neutral", "against"), symbol="XAUUSD"), await db.get_kv("filter_stats")
         finally:
             await db.close()
 

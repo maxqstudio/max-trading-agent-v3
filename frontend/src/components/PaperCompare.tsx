@@ -38,8 +38,8 @@ interface Group {
 interface Compare {
   rows: Row[];
   challengers?: Row[];
-  ai_cost_today_usd: number;
   note: string;
+  shared_ml?: { trained: boolean; model_version?: string | null; availability_reason?: string; train_pairs?: number };
   learning: { adaptive: boolean; min_samples: number; groups: Group[] };
 }
 
@@ -51,6 +51,7 @@ const COLOR: Record<string, string> = {
   shadow: '#8B5CF6',
   shadow_raw: '#A3E635',
   mt5: '#3B82F6',
+  shared_ml: '#06B6D4',
 };
 const groupLabel = (k: string) => k.split(' · ').map((part) => human(part)).join(' · ');
 const money = (v: number) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
@@ -104,12 +105,9 @@ export const PaperCompare: React.FC = () => {
     <div className="cockpit-card rounded-lg">
       <div className="px-3 py-2 border-b border-[#1F2D45] flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-bold uppercase tracking-wider flex items-center gap-1.5">
-          <Scale className="w-3.5 h-3.5 text-[#06B6D4]" /> Exit styles: Normal vs Hit &amp; Run
+          <Scale className="w-3.5 h-3.5 text-[#06B6D4]" /> Paper portfolios and exit styles
         </span>
         <div className="flex items-center gap-2.5">
-          <span className="mono text-[#8A9BB5]" title={data?.note}>
-            AI cost today ${data?.ai_cost_today_usd?.toFixed(2) ?? '0.00'} (shared)
-          </span>
           <button
             disabled={busy}
             onClick={resetPaperBooks}
@@ -146,7 +144,8 @@ export const PaperCompare: React.FC = () => {
           <tbody className="divide-y divide-[#1F2D45] mono">
             {[
               { title: 'Paper · Filtered', items: (data?.rows ?? []).filter((r) => r.book === 'normal' || r.book === 'hitrun') },
-              { title: 'Paper · Raw (Raw Market Baseline)', items: (data?.rows ?? []).filter((r) => r.book === 'raw' || r.book === 'raw_hitrun') },
+              { title: 'Paper · Raw quant baseline', items: (data?.rows ?? []).filter((r) => r.book === 'raw' || r.book === 'raw_hitrun') },
+              { title: 'Paper · Shared ML selection', items: (data?.rows ?? []).filter((r) => r.book === 'shared_ml') },
               { title: 'Evolution · Challenger Arena', items: data?.challengers ?? [] },
               { title: 'Broker Account', items: (data?.rows ?? []).filter((r) => r.book === 'mt5') },
             ]
@@ -199,11 +198,16 @@ export const PaperCompare: React.FC = () => {
       <div className="px-3 py-2 border-t border-[#1F2D45] text-xs space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-bold flex items-center gap-1.5">
-            <Brain className="w-3.5 h-3.5 text-[#8B5CF6]" /> Exit style comparison per market &amp; regime
+            <Brain className="w-3.5 h-3.5 text-[#8B5CF6]" /> Exit style outcomes per market &amp; regime
           </span>
         </div>
         <p className="text-[#8A9BB5]">
-          Fixed Hit &amp; Run uses the broker minimum lot and immutable SL/TP. The table compares outcomes; it does not select MT5 orders. Shared ML selection is not active yet.
+          Fixed Hit &amp; Run keeps its fixed bracket. Shared ML has its own paper portfolio and selects Normal, Fixed Hit &amp; Run, or No Trade only when a valid research model is available. Neither paper book sends MT5 orders.
+        </p>
+        <p className="mono text-[#8A9BB5]">
+          {data?.shared_ml?.trained
+            ? `Shared ML model ${data.shared_ml.model_version || 'available'} · ${data.shared_ml.train_pairs ?? 0} training pairs`
+            : `Shared ML paper book idle · ${data?.shared_ml?.availability_reason ? human(data.shared_ml.availability_reason) : 'No approved model'}`}
         </p>
         {groups.length ? (
           <div className="overflow-x-auto">

@@ -101,9 +101,9 @@ class CausalBacktester:
         # Legacy feature slots are neutral constants, never model predictions.
         dl_pred = DLPrediction(prob_up=0.0, prob_down=0.0, prob_flat=0.0, vol_expansion=0.0)
         feat_vec = extract_meta_features(
-            best_sig, assess.indicators, spread_price, dl_pred, bars[i].timestamp,
+            best_sig, assess.indicators, spread_price, dl_pred, bars[i].timestamp + 60,
             htf=(m15_bias[i], h1_bias[i]), server_offset_sec=self.server_offset_sec,
-            structure=structure_context(window, ichi_m15[i], prev_days[i]),
+            structure=structure_context(window, ichi_m15[i], prev_days[i]), bars=window, point=spec.point,
         )
 
         return best_sig, assess, spread_price, comm_px, sig_sl_dist, feat_vec
@@ -415,23 +415,28 @@ class CausalBacktester:
                 return outcome
         return None
 
-    def style_candidates(self, sig, atr, base_features, bid, ask, spread, spec, config, comm, slip_points):
-        """Construct the two pre-outcome plans/features identically in research and preview."""
+    def style_candidates_with_rejections(self, sig, atr, base_features, bid, ask, spread, spec, config, comm, slip_points):
+        """Return paired plans and explicit reasons when either exit style is infeasible."""
+        reasons = {}
         if (not math.isfinite(atr) or atr <= 0 or not math.isfinite(spread) or spread < 0
                 or spec.tick_size <= 0 or not math.isfinite(self.initial_equity) or self.initial_equity <= 0):
-            return []
+            return [], {"normal": "INVALID_SHARED_INPUT", "hitrun": "INVALID_SHARED_INPUT"}
         base = np.asarray(base_features, dtype=float)
         if base.shape != (len(META_FEATURE_NAMES),) or not np.isfinite(base).all():
-            return []
+            return [], {"normal": "INVALID_FEATURE_VECTOR", "hitrun": "INVALID_FEATURE_VECTOR"}
         budget = self.initial_equity * min(config.risk.risk_per_trade_pct, config.risk.max_risk_pct) / 100
         normal = self._normal_research_plan(sig, bid, ask, spec, config, comm, slip_points, budget)
+        if normal is None:
+            reasons["normal"] = "NORMAL_PLAN_INFEASIBLE"
         h = config.paper.hit_run
         fixed = plan_fixed_bracket(side=sig.side, bid=bid, ask=ask, spec=spec,
             sl_money=h.fixed_sl_money, tp_money=h.fixed_tp_money, commission_per_lot=comm,
             slippage_points=slip_points, authorized_risk_money=min(budget, normal.estimated_loss) if normal else budget,
             max_cost_to_risk_ratio=config.risk.max_cost_to_risk_ratio, paper=True)
+        if fixed is None:
+            reasons["hitrun"] = "FIXED_HITRUN_PLAN_INFEASIBLE"
         if normal is None or fixed is None:
-            return []
+            return [], reasons
         rows = []
         atr = max(atr, spec.tick_size)
         for style, plan in (("normal", normal), ("hitrun", fixed)):
@@ -441,10 +446,16 @@ class CausalBacktester:
                 plan.estimated_loss / self.initial_equity, friction / plan.estimated_loss,
             ]))
             if not np.isfinite(features).all():
-                return []
+                return [], {"normal": "INVALID_STYLE_FEATURES", "hitrun": "INVALID_STYLE_FEATURES"}
             rows.append({"style": style, "plan": plan, "planned_loss": plan.estimated_loss,
                          "features": features.tolist()})
-        return rows
+        return rows, reasons
+
+    def style_candidates(self, sig, atr, base_features, bid, ask, spread, spec, config, comm, slip_points):
+        """Construct the two pre-outcome plans/features identically in research and preview."""
+        return self.style_candidates_with_rejections(
+            sig, atr, base_features, bid, ask, spread, spec, config, comm, slip_points,
+        )[0]
 
     def collect_style_pairs(self, bars_by_symbol, config, specs, *, cutoff_utc, start_utc=None):
         """Same V2 scanner, two independent outcomes, one immutable research dataset.
@@ -486,10 +497,14 @@ class CausalBacktester:
                     counts["censored"] += 1
                     continue
                 bid, ask = fill.open, fill.open + spread
-                candidates = self.style_candidates(sig, assess.indicators.atr14, base_features,
-                                                   bid, ask, spread, spec, config, comm, slip_points)
+                candidates, style_rejections = self.style_candidates_with_rejections(
+                    sig, assess.indicators.atr14, base_features, bid, ask, spread,
+                    spec, config, comm, slip_points,
+                )
                 if not candidates:
                     counts["infeasible"] += 1
+                    for style, reason in style_rejections.items():
+                        counts[f"{style}_infeasible"] = counts.get(f"{style}_infeasible", 0) + 1
                     continue
                 decision = bars[i].timestamp + 60 - self.server_offset_sec
                 oid = opportunity_id(symbol, sig.strategy_id, sig.side.value, decision)
@@ -500,7 +515,7 @@ class CausalBacktester:
                     if outcome is None:
                         break
                     pair.append({"opportunity_id": oid, "symbol": symbol, "strategy_id": sig.strategy_id,
-                                 "side": sig.side.value, "style": style, "decision_time_utc": decision,
+                                 "side": sig.side.value, "regime": sig.regime.value, "style": style, "decision_time_utc": decision,
                                  "open_time_utc": fill.timestamp - self.server_offset_sec,
                                  "entry": plan.entry, "sl": plan.sl, "tp": plan.tp, "volume": plan.volume,
                                  "planned_loss": plan.estimated_loss, "commission": comm * plan.volume,

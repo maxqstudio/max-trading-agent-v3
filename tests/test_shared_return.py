@@ -7,7 +7,9 @@ import pytest
 from threadpoolctl import threadpool_limits
 
 from backend.evolution.experience_integrity import STYLE_FEATURE_NAMES, STYLE_FEATURE_SCHEMA, fingerprint
-from backend.evolution.meta_labeler import SharedReturnModel, train_shared_return, validate_style_dataset
+from backend.evolution.meta_labeler import (
+    SharedReturnModel, merge_style_training_sources, train_shared_return, validate_style_dataset,
+)
 
 
 def signed(payload):
@@ -69,6 +71,24 @@ def test_holdout_labels_cannot_change_fitted_model():
         np.testing.assert_array_equal(a.predict(x), b.predict(x))
         assert report["status"] == "RESEARCH_REJECTED"
         assert not report["activation_allowed"]
+
+
+def test_paper_source_weight_and_cross_source_opportunity_deduplication():
+    historical = dataset(10000, 12)
+    paper = dataset(10000, 12)
+    for row in paper["rows"]:
+        row["source"] = "PAPER"
+    signed(paper)
+    merged = merge_style_training_sources(
+        historical, paper,
+        source_weights={"LIVE": 1.0, "PAPER": 0.85, "SHADOW": 0.85, "BACKTEST": 0.30},
+        half_life_days=5.0,
+    )
+    pairs = validate_style_dataset(merged)
+    assert len(pairs) == 12
+    assert merged["diagnostics"]["training_sources"] == {"PAPER": 12}
+    assert merged["diagnostics"]["duplicate_opportunities_across_sources"] == 12
+    assert all(row["source"] == "PAPER" and row["sample_weight"] > 0 for row in merged["rows"])
 
 
 def test_insufficient_evidence_abstains():

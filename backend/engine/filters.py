@@ -71,20 +71,34 @@ class FilterLearner:
         self.z = z
         self.stats: dict[str, dict[str, _Stat]] = {}
 
-    def record(self, m15: int, h1: int, session: str, r: float, ichi: int | None = None) -> None:
+    @staticmethod
+    def _key(symbol: str | None, key: str) -> str:
+        return f"symbol:{symbol.upper()}|{key}" if symbol else key
+
+    def record(
+        self, m15: int, h1: int, session: str, r: float, ichi: int | None = None,
+        *, symbol: str | None = None,
+    ) -> None:
+        """Record outcomes in a market-scoped bucket when the symbol is known.
+
+        The unscoped form remains for old snapshots and offline callers. Runtime filters pass
+        a symbol and never fall back to pooled legacy statistics when that market is sparse.
+        Auto mode then abstains until both the market bucket and its comparison group have
+        enough observations; explicit `on` filters retain their existing hard behavior.
+        """
         for tf in HTF_TIMEFRAMES:
-            self._add(f"htf:{tf}", htf_bucket(m15, h1, tf), r)
+            self._add(self._key(symbol, f"htf:{tf}"), htf_bucket(m15, h1, tf), r)
         if session:
-            self._add("session", session, r)
+            self._add(self._key(symbol, "session"), session, r)
         if ichi is not None:
             for th in ICHI_THRESHOLDS:
-                self._add(f"ichi:{th}", score_bucket(ichi, th), r)
+                self._add(self._key(symbol, f"ichi:{th}"), score_bucket(ichi, th), r)
 
     def _add(self, key: str, bucket: str, r: float) -> None:
         self.stats.setdefault(key, {}).setdefault(bucket, _Stat()).add(r)
 
-    def clearly_worse(self, key: str, bucket: str) -> bool:
-        group = self.stats.get(key, {})
+    def clearly_worse(self, key: str, bucket: str, *, symbol: str | None = None) -> bool:
+        group = self.stats.get(self._key(symbol, key), {})
         b = group.get(bucket)
         rest = _Stat()
         for k, s in group.items():
@@ -95,8 +109,12 @@ class FilterLearner:
         se = math.sqrt(b.var / b.n + rest.var / rest.n)
         return rest.mean - b.mean > self.z * se
 
-    def table(self, key: str, buckets: tuple[str, ...]) -> list[dict[str, Any]]:
-        group = self.stats.get(key, {})
+    def table(
+        self, key: str, buckets: tuple[str, ...], *, symbol: str | None = None,
+    ) -> list[dict[str, Any]]:
+        scoped = bool(symbol)
+        resolved_key = self._key(symbol, key)
+        group = self.stats.get(resolved_key, {})
         rows = []
         for bucket in buckets:
             s = group.get(bucket, _Stat())
@@ -105,7 +123,10 @@ class FilterLearner:
                 "trades": s.n,
                 "win_rate": round(s.wins / s.n * 100, 1) if s.n else 0.0,
                 "avg_r": round(s.mean, 3),
-                "clearly_worse": self.clearly_worse(key, bucket),
+                "clearly_worse": self.clearly_worse(key, bucket, symbol=symbol),
+                "scope": symbol.upper() if scoped else "legacy_global",
+                "auto_fallback": "NO_VETO_UNTIL_MARKET_SAMPLE" if scoped and s.n < self.min_samples else None,
+                "minimum_samples": self.min_samples,
             })
         return rows
 
@@ -144,6 +165,7 @@ def decide(
     regime: str = "",
     trend_strategies_require_htf: bool = False,
     block_breakout_in_ranging: bool = False,
+    symbol: str | None = None,
 ) -> FilterDecision:
     if block_breakout_in_ranging and strategy_id == "micro_breakout" and regime == "RANGING":
         return FilterDecision("BREAKOUT_IN_RANGE", "Micro Breakout blocked inside RANGING chop")
@@ -156,17 +178,17 @@ def decide(
     if bucket == "against" and htf_mode != "off":
         if htf_mode == "on":
             return FilterDecision("HTF_AGAINST", f"Against the {htf_timeframe} direction")
-        if learner.clearly_worse(f"htf:{htf_timeframe}", "against"):
+        if learner.clearly_worse(f"htf:{htf_timeframe}", "against", symbol=symbol):
             return FilterDecision("HTF_AGAINST", f"Against the {htf_timeframe} direction (learned: these trades do clearly worse)")
     if session and session_mode != "off":
         if session_mode == "on" and session in blocked_sessions:
             return FilterDecision("SESSION_FILTER", f"{session} session is blocked")
-        if session_mode == "auto" and learner.clearly_worse("session", session):
+        if session_mode == "auto" and learner.clearly_worse("session", session, symbol=symbol):
             return FilterDecision("SESSION_FILTER", f"{session} session (learned: trades here do clearly worse)")
     if ichimoku_mode != "off" and score_bucket(ichi, ichi_threshold) == "against":
         if ichimoku_mode == "on":
             return FilterDecision("ICHIMOKU_AGAINST", f"M15 Ichimoku checklist against the trade ({ichi:+d} of 5)")
-        if learner.clearly_worse(f"ichi:{ichi_threshold}", "against"):
+        if learner.clearly_worse(f"ichi:{ichi_threshold}", "against", symbol=symbol):
             return FilterDecision(
                 "ICHIMOKU_AGAINST", f"M15 Ichimoku checklist against the trade ({ichi:+d} of 5; learned: these trades do clearly worse)"
             )

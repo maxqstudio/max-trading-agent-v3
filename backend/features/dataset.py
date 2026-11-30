@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 
 import numpy as np
 
@@ -47,10 +48,10 @@ META_FEATURE_NAMES: list[str] = [
     "spread_atr_ratio",
     "session_sin",
     "session_cos",
-    "dl_prob_align",
-    "dl_prob_against",
-    "dl_prob_flat",
-    "dl_vol_expansion",
+    "legacy_reserved_0",
+    "legacy_reserved_1",
+    "legacy_reserved_2",
+    "legacy_reserved_3",
     # Appended later; models trained before these existed use only the first 24 columns.
     "htf_m15_align",
     "htf_h1_align",
@@ -77,8 +78,27 @@ META_FEATURE_NAMES: list[str] = [
     "ema20_100_align",
     "stoch_align",
     "prev_day_pos_align",
+    # Schema-v2 causal market shape features. No absolute-price columns are used.
+    "log_return_lag_1",
+    "log_return_lag_3",
+    "log_return_lag_5",
+    "log_return_lag_10",
+    "log_return_lag_15",
+    "roc_5",
+    "roc_14",
+    "atr_close_ratio",
+    "bollinger_width_normalized",
+    "bollinger_position_relative",
+    "body_range_ratio",
+    "upper_wick_ratio",
+    "lower_wick_ratio",
+    "relative_volume_20",
+    "vwap_distance_atr_20",
+    "weekday_sin",
+    "weekday_cos",
 ]
 BASE_META_FEATURES = 24
+FEATURE_SCHEMA_VERSION = 3
 
 
 def build_sequence_tensor(bars: list[Bar], seq_len: int = 32, point: float = 0.01) -> np.ndarray | None:
@@ -190,9 +210,10 @@ def extract_meta_features(
     htf: tuple[int, int] = (0, 0),
     server_offset_sec: int = 0,
     structure: dict[str, float] | None = None,
+    bars: list[Bar] | None = None,
+    point: float = 0.01,
 ) -> np.ndarray:
-    """Tabular feature vector: regime, strategy, microstructure, DL probabilities, then the
-    M15/H1 direction (+1 with the trade, -1 against, 0 none) and the trading session."""
+    """Build a causal tabular vector from a closed M1 bar; legacy reserved columns stay zero."""
     reg_oh = [0.0] * 5
     reg_oh[REGIME_INDEX.get(signal.regime, 2)] = 1.0
 
@@ -208,7 +229,8 @@ def extract_meta_features(
     vol_ratio = snap.atr14 / max(snap.atr_baseline, 1e-9)
     spread_atr = spread_price / max(snap.atr14, 1e-9)
 
-    hour_utc = ((timestamp_sec % 86400) / 3600.0) if timestamp_sec > 0 else 12.0
+    timestamp_utc = timestamp_sec - server_offset_sec
+    hour_utc = ((timestamp_utc % 86400) / 3600.0) if timestamp_utc > 0 else 12.0
     angle = 2.0 * math.pi * hour_utc / 24.0
 
     dl_align = dl_pred.prob_up if is_buy else dl_pred.prob_down
@@ -243,7 +265,61 @@ def extract_meta_features(
     ]
     vec += [1.0 if signal.strategy_id == s else 0.0 for s in LATE_STRATEGIES]
     vec += aligned_context(structure, side_sign)
+    vec += _causal_market_shape_features(bars, timestamp_utc, snap, point)
     return np.array(vec, dtype=np.float64)
 
 
-assert META_FEATURE_NAMES[-len(ALIGNED_NAMES) :] == list(ALIGNED_NAMES)
+def _causal_market_shape_features(
+    bars: list[Bar] | None, timestamp_sec: int, snap: IndicatorSnapshot, point: float,
+) -> list[float]:
+    """Return schema-v2 features computed only from the closed-bar prefix."""
+    zeros = [0.0] * 17
+    if not bars:
+        return zeros
+    closes = np.asarray([b.close for b in bars], dtype=np.float64)
+    if not len(closes) or not np.isfinite(closes).all() or np.any(closes <= 0):
+        return zeros
+    close = float(closes[-1])
+
+    def log_return(lag: int) -> float:
+        if len(closes) <= lag:
+            return 0.0
+        return float(np.clip(math.log(close / float(closes[-1 - lag])), -0.25, 0.25))
+
+    returns = [log_return(lag) for lag in (1, 3, 5, 10, 15)]
+    roc = [float(np.clip(close / float(closes[-1 - period]) - 1.0, -0.5, 0.5))
+           if len(closes) > period else 0.0 for period in (5, 14)]
+    atr_ratio = float(np.clip(max(float(snap.atr14), 0.0) / close, 0.0, 0.25))
+
+    window = bars[-20:]
+    win_close = np.asarray([b.close for b in window], dtype=np.float64)
+    mean_close = float(np.mean(win_close)) if len(win_close) else close
+    std_close = float(np.std(win_close)) if len(win_close) else 0.0
+    upper, lower = mean_close + 2.0 * std_close, mean_close - 2.0 * std_close
+    width = max(upper - lower, 0.0)
+    normalized_width = float(np.clip(width / max(abs(mean_close), 1e-12), 0.0, 1.0))
+    relative_position = float(np.clip((close - lower) / width, -1.0, 2.0)) if width > 1e-12 else 0.5
+
+    last = bars[-1]
+    bar_range = max(float(last.high - last.low), max(float(point), 1e-12))
+    body_range = float(np.clip((last.close - last.open) / bar_range, -1.0, 1.0))
+    upper_wick = float(np.clip((last.high - max(last.open, last.close)) / bar_range, 0.0, 1.0))
+    lower_wick = float(np.clip((min(last.open, last.close) - last.low) / bar_range, 0.0, 1.0))
+    volumes = np.asarray([max(float(b.volume), 0.0) for b in window], dtype=np.float64)
+    vol_mean = float(np.mean(volumes)) if len(volumes) else 0.0
+    relative_volume = float(np.clip(volumes[-1] / vol_mean, 0.0, 10.0)) if vol_mean > 0 else 0.0
+    vwap_weights = volumes
+    vwap = (float(np.average(win_close, weights=vwap_weights))
+            if len(win_close) and float(vwap_weights.sum()) > 0 else mean_close)
+    vwap_distance = float(np.clip((close - vwap) / max(float(snap.atr14), max(point, 1e-12)), -10.0, 10.0))
+
+    # The existing hour cycle is retained; these add a UTC weekly cycle for day effects.
+    weekday = datetime.fromtimestamp(max(timestamp_sec, 0), tz=timezone.utc).weekday() if timestamp_sec > 0 else 0
+    week_angle = 2.0 * math.pi * weekday / 7.0
+    return [*returns, *roc, atr_ratio, normalized_width, relative_position, body_range,
+            upper_wick, lower_wick, relative_volume, vwap_distance,
+            math.sin(week_angle), math.cos(week_angle)]
+
+
+_aligned_start = META_FEATURE_NAMES.index(ALIGNED_NAMES[0])
+assert META_FEATURE_NAMES[_aligned_start : _aligned_start + len(ALIGNED_NAMES)] == list(ALIGNED_NAMES)

@@ -67,6 +67,14 @@ def test_shared_capital_duplicate_symbol_correlation_and_baselines(monkeypatch):
     assert shared["closed_trades"] == 1 and shared["open_positions"] == 0
     assert shared["realized_money"] > 0
     assert shared["net_money"] == pytest.approx(shared["trade_log"][0]["net_money"])
+    assert shared["expected_r"] == pytest.approx(.4)
+    assert shared["realized_r"] == pytest.approx(shared["trade_log"][0]["net_r"])
+    assert shared["by_dimension"][0]["symbol"] == shared["trade_log"][0]["symbol"]
+    assert shared["by_dimension"][0]["strategy_id"] == "liquidity_sweep"
+    assert shared["by_dimension"][0]["style"] == "normal"
+    assert shared["transaction_costs"]["commission"] > 0
+    assert shared["transaction_costs"]["spread"] > 0
+    assert shared["equity_curve"] and shared["sharpe_ratio"] is None
     assert p["books"]["no_trade"]["end_marked_equity"] == 10000.
     assert p["books"]["hitrun"]["trade_log"][0]["volume"] == .01
     assert p == replay(monkeypatch, dict(reversed(list(bars.items()))), specs, cfg)

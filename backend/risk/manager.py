@@ -106,9 +106,9 @@ class PortfolioRiskManager:
         else:
             self.consecutive_losses = 0
 
-    def compute_dynamic_risk_pct(self, ml_probability: float, bandit_weight: float) -> float:
+    def compute_dynamic_risk_pct(self, ml_probability: float | None, bandit_weight: float) -> float:
         base = self.config.risk_per_trade_pct
-        if self.config.half_kelly_enabled:
+        if self.config.half_kelly_enabled and ml_probability is not None:
             p = 0.5 * self._rolling_win_rate + 0.5 * max(0.40, min(0.85, ml_probability))
             b = self._rolling_payoff
             kelly = (p * b - (1.0 - p)) / max(b, 0.25)
@@ -154,7 +154,7 @@ class PortfolioRiskManager:
         open_positions: list[LivePosition],
         spec: SymbolSpec,
         spread_points: float,
-        ml_probability: float,
+        ml_probability: float | None,
         bandit_weight: float,
         now_ts: int,
         commission_per_lot: float | None = None,

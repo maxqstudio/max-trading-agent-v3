@@ -166,3 +166,12 @@ def test_lite_position_risk_independent_of_legacy_bandit_weight():
 
     risk = PortfolioRiskManager(RiskConfig(half_kelly_enabled=True))
     assert risk.compute_dynamic_risk_pct(.7, 0.0) == risk.compute_dynamic_risk_pct(.7, 1.0)
+
+
+def test_missing_probability_uses_configured_risk_without_proxy():
+    from backend.core.config import RiskConfig
+    from backend.risk.manager import PortfolioRiskManager
+
+    config = RiskConfig(half_kelly_enabled=True, risk_per_trade_pct=0.75)
+    risk = PortfolioRiskManager(config)
+    assert risk.compute_dynamic_risk_pct(None, 0.25) == config.risk_per_trade_pct
