@@ -261,10 +261,10 @@ def merge_style_training_sources(
     for dataset in (historical, paper):
         for pair in _pairs_by_identity(dataset.get("rows", [])):
             source = str(pair[0].get("source", "BACKTEST" if dataset is historical else "PAPER")).upper()
-            if source not in source_weights:
+            if source not in source_weights or any(str(row.get("execution_source", source)) not in source_weights for row in pair):
                 continue
             opp = str(pair[0]["opportunity_id"])
-            rank = (float(source_weights[source]), -source_priority.get(source, 99))
+            rank = (min(float(source_weights[str(row.get("execution_source", source))]) for row in pair), -source_priority.get(source, 99))
             prior = candidates.get(opp)
             if prior is not None:
                 duplicate_sources += 1
@@ -285,7 +285,7 @@ def merge_style_training_sources(
         for original in pair:
             row = dict(original)
             row["source"] = source
-            row["source_weight"] = float(source_weights[source])
+            row["source_weight"] = weight
             age_days = max(0.0, (cutoff - int(row["open_time_utc"])) / 86400.0)
             row["sample_weight"] = 0.5 * weight * (0.5 ** (age_days / half_life_days))
             rows.append(row)

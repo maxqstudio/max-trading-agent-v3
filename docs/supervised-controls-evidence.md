@@ -118,8 +118,7 @@ Experience Hub exposes actual filtered summary and records through authenticated
 `GET /paper/human-experiences`, with symbol, strategy, style, regime and date filters.
 Manual exit targets remain research-only: no exit model or autonomous exit policy
 was added. Eligible exit training and consumption are explicitly zero with the
-research gate reason. Completed original-policy outcome integration into scheduled
-entry training is the next Phase E task.
+research gate reason. Original-policy training integration is described below.
 
 Validation: full regression **389 passed in 49.65s** before the diagnostic-view
 addition; afterward **34 focused manual/experience-integrity tests passed**.
@@ -127,3 +126,28 @@ Tests cover immutable snapshots, restart, pending/completed/censored outcomes,
 fixed bracket/spec/cost isolation, no ledger/broker effects, deduplication, atomic
 rollback, future-bar exclusion, comparison arithmetic and diagnostic filtering.
 Actual Owner-intervention runtime evidence and frontend diagnostics remain pending.
+
+## Phase E — original-policy training integration
+
+Experience Hub includes completed, cutoff-known human counterfactual outcomes from
+raw Normal/Fixed Hit & Run books with compatible original entry schema and planned
+loss. Manual net R remains excluded. Pending/censored observations, filtered-book
+duplicates and reconstructed legacy denominators cannot become entry labels.
+
+Pairing accepts actual PAPER alongside corresponding original-policy SHADOW outcomes.
+Rows retain execution source/provenance; combined pairs are classified SHADOW and use
+the lower configured source trust. Existing cross-source opportunity deduplication,
+chronological partitions, purging and validation gates remain. No missing pair is filled.
+
+After successful fold/final model fitting, the scheduler persists unique intervention,
+dataset, model and phase consumption records. Dry runs and failed fits do not record
+consumption; repeated records are idempotent. Diagnostics distinguish research-only
+manual-exit targets from eligible/consumed original-policy outcomes.
+
+Validation: full regression **391 passed in 52.03s**; subsequent focused manual,
+scheduler lifecycle and Shared ML tests **40 passed**. After adding conservative
+mixed-source weighting and reconnect persistence assertions, manual suite **13 passed**.
+Synthetic integration covers pending exclusion, virtual/virtual and actual/virtual
+pairs, cutoff exclusion, lineage into merged rows and persistent consumption records.
+These fixtures are not actual Owner trades or evidence of profitability. Actual
+scheduled training with new Owner experiences remains unobserved; coverage is short.

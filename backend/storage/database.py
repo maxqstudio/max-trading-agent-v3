@@ -102,6 +102,15 @@ CREATE TABLE IF NOT EXISTS human_interventions (
 );
 CREATE INDEX IF NOT EXISTS human_pending_symbol ON human_interventions(status, symbol);
 
+CREATE TABLE IF NOT EXISTS human_training_consumption (
+    intervention_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    trained_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (intervention_id, dataset_id, phase)
+);
+
 CREATE TABLE IF NOT EXISTS snapshots (
     version_id TEXT PRIMARY KEY,
     created_at_ms INTEGER NOT NULL,
@@ -463,6 +472,20 @@ class Database:
                 row[key] = json.loads(value) if value else None
             rows.append(row)
         return rows
+
+    async def record_human_training_consumption(self, dataset: dict, *, model_version: str, phase: str,
+                                               trained_at_ms: int) -> None:
+        ids = {row["human_intervention_id"] for row in dataset["rows"] if row.get("human_intervention_id")}
+        if not ids:
+            return
+        async with aiosqlite.connect(str(self.db_path)) as conn:
+            await conn.executemany("INSERT OR IGNORE INTO human_training_consumption VALUES (?, ?, ?, ?, ?)",
+                [(identity, dataset["dataset_id"], model_version, phase, trained_at_ms) for identity in sorted(ids)])
+            await conn.commit()
+
+    async def list_human_training_consumption(self) -> list[dict]:
+        cursor = await self.conn.execute("SELECT * FROM human_training_consumption ORDER BY trained_at_ms")
+        return [dict(row) for row in await cursor.fetchall()]
 
     async def advance_human_intervention(self, intervention_id: str, *, state: dict,
                                          status: str = "PENDING", outcome: dict | None = None,

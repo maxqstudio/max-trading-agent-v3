@@ -2235,6 +2235,9 @@ class TradingOrchestrator:
                     "validation": fold_report.get("validation"), "oos": fold_report.get("gate"),
                 }
                 if fold_model.trained:
+                    if not dry_run:
+                        await self.db.record_human_training_consumption(train_data,
+                            model_version=fold_model.dataset_id, phase=f"wfo_fold_{fold['fold']}", trained_at_ms=utc_now_ms())
                     fold_result["model_dataset_id"] = fold_model.dataset_id
                     model_schedule.append({"start_utc": fold["oos_start_utc"],
                                            "cutoff_utc": fold["oos_cutoff_utc"], "model": fold_model})
@@ -2288,6 +2291,9 @@ class TradingOrchestrator:
             )
             portfolio = None
             if shared_model.trained:
+                if not dry_run:
+                    await self.db.record_human_training_consumption(train_data,
+                        model_version=shared_model.dataset_id, phase="final_fit", trained_at_ms=utc_now_ms())
                 self.training_phase = "final_holdout_portfolio_replay"
                 await self.persist_training_state(persist=not dry_run, phase=self.training_phase)
                 portfolio = await self._training_compute(

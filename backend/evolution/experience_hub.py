@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
 from collections import Counter, defaultdict
 from typing import Any, Sequence
@@ -182,6 +183,13 @@ class UnifiedExperienceHub:
             selected.append(row)
         complete = [r for r in selected if r["status"] == "COMPLETE"]
         comparisons = Counter(r["outcome"]["comparison"] for r in complete)
+        selected_ids = {row["intervention_id"] for row in selected}
+        consumption = [row for row in await self.db.list_human_training_consumption()
+                       if row["intervention_id"] in selected_ids]
+        consumed_ids = {row["intervention_id"] for row in consumption}
+        original_dataset = await self.paired_style_dataset(cutoff=utc_now_ms() // 1000)
+        eligible_original = {row["human_intervention_id"] for row in original_dataset["rows"]
+                             if row.get("human_intervention_id") in selected_ids}
         result = {
             "status": "AVAILABLE" if complete else "INSUFFICIENT_EVIDENCE",
             "manual_closes": len(selected), "completed_comparisons": len(complete),
@@ -195,13 +203,18 @@ class UnifiedExperienceHub:
             "original_policy_net_money": sum(r["outcome"]["net_money"] for r in complete) if complete else None,
             "eligible_exit_training_experiences": 0, "exit_experiences_consumed": 0,
             "exit_training_gate": "RESEARCH_ONLY_EXIT_TARGET_OWNER_APPROVAL_REQUIRED",
-            "last_human_dataset_watermark": None,
+            "eligible_original_policy_experiences": len(eligible_original),
+            "original_policy_experiences_consumed": len(consumed_ids),
+            "last_human_model_training_ms": max((row["trained_at_ms"] for row in consumption), default=None),
+            "last_human_dataset_watermark": max((row["outcome"]["close_time_utc"] for row in complete
+                                                  if row["intervention_id"] in consumed_ids), default=None),
             "rejected_exit_training": {"pending_outcome": sum(r["status"] == "PENDING" for r in selected),
                 "censored_outcome": sum(r["status"] == "CENSORED" for r in selected),
                 "exit_target_research_only": len(complete)},
         }
         if include_records:
             result["records"] = selected
+            result["training_consumption"] = consumption
         return result
 
     async def get_stats(self) -> dict[str, Any]:
@@ -292,6 +305,44 @@ class UnifiedExperienceHub:
             cursor = (oldest["open_time"], oldest["exp_id"])
         return list(unique.values())
 
+    async def _human_original_policy_rows(self, cutoff):
+        rows = []
+        rejected = Counter()
+        for human in await self.db.list_human_interventions():
+            snap, outcome = human["snapshot"], human["outcome"]
+            if human["status"] != "COMPLETE":
+                rejected["human_" + human["status"].lower()] += 1
+                continue
+            if (human["updated_at_ms"] >= cutoff * 1000 or not outcome
+                    or outcome.get("source") != "COUNTERFACTUAL_VIRTUAL"
+                    or not 0 < outcome["close_time_utc"] < cutoff):
+                rejected["human_not_known_at_cutoff"] += 1
+                continue
+            if snap["book"] not in ("raw", "raw_hitrun") or snap["denominator_source"] != "entry_planned_loss":
+                rejected["human_incompatible_entry_target"] += 1
+                continue
+            context = deepcopy(snap["decision_provenance"])
+            context["attribution"] = "counterfactual_original_policy"
+            context["human_intervention_id"] = human["intervention_id"]
+            context["actual_close"] = {"close_time_utc": outcome["close_time_utc"],
+                "realized_net_money": outcome["net_money"], "realized_net_r": outcome["net_r"],
+                "commission": outcome["commission"], "spread_points": outcome["spread_points"],
+                "slippage_points": outcome["slippage_points"]}
+            trade = TradeRecord(is_shadow=True, version_id="HUMAN-ORIGINAL-POLICY",
+                symbol=snap["symbol"], strategy_id=snap["strategy"], regime=snap["entry_regime"],
+                side=snap["side"], volume=snap["volume"], entry_price=snap["entry_price"],
+                exit_price=outcome["exit_price"], sl_price=snap["current_sl"], tp_price=snap["current_tp"],
+                open_time=snap["entry_time_utc"], close_time=outcome["close_time_utc"],
+                pnl_money=outcome["net_money"], pnl_r=outcome["net_r"],
+                commission=-outcome["commission"], spread_at_entry=human["state"]["position"]["spread_pts"],
+                slippage_points=outcome["slippage_points"], mfe_r=outcome["mfe_r"], mae_r=outcome["mae_r"],
+                exit_reason=outcome["exit_reason"], learning_context=context)
+            row = dict(zip(EXPERIENCE_COLUMNS, self._to_row(trade, source="SHADOW",
+                book=snap["book"], features=snap["entry_features"])))
+            row["human_intervention_id"] = human["intervention_id"]
+            rows.append(row)
+        return rows, dict(rejected)
+
     async def paired_style_dataset(
         self, *, cutoff: int, start_utc: int | None = None, limit: int = 20_000,
         reference_equity: float = 10_000.0,
@@ -308,8 +359,10 @@ class UnifiedExperienceHub:
             sources=["PAPER", "SHADOW", "BACKTEST"], with_features_only=True,
             train_cut=cutoff, limit=limit,
         )
-        rejected = Counter()
-        groups: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+        human_rows, human_rejections = await self._human_original_policy_rows(cutoff)
+        stored.extend(human_rows)
+        rejected = Counter(human_rejections)
+        groups: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
         by_source, by_symbol = Counter(), Counter()
         eligible_rows = 0
         max_close_time = 0
@@ -350,6 +403,8 @@ class UnifiedExperienceHub:
                 estimated_costs = snapshot.get("estimated_costs", {})
                 row = {
                     "opportunity_id": str(raw["opportunity_id"]), "symbol": str(raw["symbol"]),
+                    "human_intervention_id": raw.get("human_intervention_id"),
+                    "execution_provenance": "COUNTERFACTUAL_VIRTUAL" if raw.get("human_intervention_id") else "PAPER_EXECUTION",
                     "strategy_id": str(raw["strategy_id"]), "side": str(raw["side"]),
                     "regime": str(raw["regime"]),
                     "style": style, "decision_time_utc": decision, "open_time_utc": open_time,
@@ -372,7 +427,7 @@ class UnifiedExperienceHub:
             except (KeyError, TypeError, ValueError, OverflowError):
                 rejected["malformed_snapshot"] += 1
                 continue
-            groups[(row["source"], row["opportunity_id"])][style].append(row)
+            groups[row["opportunity_id"]][style].append(row)
             eligible_rows += 1
             by_source[row["source"]] += 1
             by_symbol[row["symbol"]] += 1
@@ -380,7 +435,7 @@ class UnifiedExperienceHub:
 
         pairs = []
         incomplete = duplicate = 0
-        for (source, _), styles in groups.items():
+        for _, styles in groups.items():
             if any(len(styles.get(style, [])) > 1 for style in ("normal", "hitrun")):
                 duplicate += 1
                 rejected["duplicate_opportunity_style"] += 1
@@ -394,9 +449,16 @@ class UnifiedExperienceHub:
             if any(normal[key] != hitrun[key] for key in identity):
                 rejected["mismatched_pair"] += 1
                 continue
-            if normal["source"] != source or hitrun["source"] != source:
+            sources = {normal["source"], hitrun["source"]}
+            if len(sources) > 1 and not sources <= {"PAPER", "SHADOW"}:
                 rejected["mixed_source_pair"] += 1
                 continue
+            pair_source = "SHADOW" if "SHADOW" in sources else normal["source"]
+            pair_weight = min(normal["source_weight"], hitrun["source_weight"])
+            for row in (normal, hitrun):
+                row["execution_source"] = row["source"]
+                row["source"] = pair_source
+                row["source_weight"] = pair_weight
             pairs.append([normal, hitrun])
 
         rows = [row for pair in pairs for row in pair]
@@ -410,6 +472,8 @@ class UnifiedExperienceHub:
             "sources": dict(by_source), "symbols": dict(by_symbol),
             "paired_by_source": dict(paired_by_source), "paired_by_symbol": dict(paired_by_symbol),
             "max_close_time": max_close_time,
+            "human_original_policy_rows": len(human_rows),
+            "human_eligible_paired_rows": sum(bool(r.get("human_intervention_id")) for r in rows),
         }
         payload = {
             "feature_schema": STYLE_FEATURE_SCHEMA, "feature_names": STYLE_FEATURE_NAMES,

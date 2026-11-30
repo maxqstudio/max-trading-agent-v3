@@ -234,3 +234,53 @@ async def test_human_diagnostics_filters_and_research_target_gate(arena):
     assert (await arena.experiences.human_supervision_view(strategy="not_this_strategy"))["manual_closes"] == 0
     assert (await arena.experiences.human_supervision_view(style="normal"))["manual_closes"] == 0
     assert (await arena.experiences.human_supervision_view(start_utc=int(time.time())+500))["manual_closes"] == 0
+
+
+@pytest.mark.parametrize("manual_hitrun", [True, False])
+async def test_completed_original_policy_pair_enters_shared_dataset_with_lineage(arena, manual_hitrun):
+    import numpy as np
+    from backend.evolution.experience_integrity import STYLE_FEATURE_NAMES, STYLE_FEATURE_SCHEMA
+    from backend.evolution.meta_labeler import merge_style_training_sources
+    now = int(time.time())
+    for style, book in (("normal", "raw"), ("hitrun", "raw_hitrun")):
+        p = position()
+        p.open_time = now - 120
+        features = np.zeros(len(STYLE_FEATURE_NAMES))
+        features[-5] = float(style == "hitrun")
+        features[-2] = 20 / 10000
+        p.entry_features = features.tolist()
+        p.learning_context = {"feature_schema": STYLE_FEATURE_SCHEMA, "decision_time_utc": now-180,
+            "shared_style_experience": {"feature_schema": STYLE_FEATURE_SCHEMA, "style": style,
+                "book": book, "attribution": "paper_raw_execution", "planned_loss": 20,
+                "decision_time_utc": now-180, "entry_price": 100, "sl": 98, "tp": 105, "volume": .1}}
+        arena.paper_books[book].positions[p.symbol] = p
+        if style == "normal" or manual_hitrun:
+            await arena.close_paper_position(arena._paper_position_id(book, p))
+    assert (await arena.experiences.paired_style_dataset(cutoff=now+10))["rows"] == []
+    tick = arena.ticks["XAUUSD"].model_copy(update={"bid": 97, "ask": 97.2, "timestamp_ms": (now+1)*1000})
+    await arena._update_paper_positions_on_tick(tick, now+1)
+    if not manual_hitrun:
+        arena.experiences.config.source_weights["SHADOW"] = .95
+    data = await arena.experiences.paired_style_dataset(cutoff=now+10)
+    assert data["diagnostics"]["complete_pairs"] == 1
+    assert len(data["rows"]) == 2
+    assert {r["source"] for r in data["rows"]} == {"SHADOW"}
+    human_count = 2 if manual_hitrun else 1
+    assert sum(bool(r["human_intervention_id"]) for r in data["rows"]) == human_count
+    assert all(r["execution_provenance"] == "COUNTERFACTUAL_VIRTUAL" for r in data["rows"] if r["human_intervention_id"])
+    assert {r["execution_source"] for r in data["rows"]} == ({"SHADOW"} if manual_hitrun else {"PAPER", "SHADOW"})
+    assert all(r["net_r"] < 0 for r in data["rows"])
+    assert (await arena.experiences.paired_style_dataset(cutoff=now+1))["rows"] == []
+    empty_history = {**data, "rows": []}
+    merged = merge_style_training_sources(empty_history, data, source_weights=arena.config.experiences.source_weights)
+    assert len(merged["rows"]) == 2
+    assert all(r["source_weight"] == .85 for r in merged["rows"])
+    await arena.db.record_human_training_consumption(merged, model_version="fixture-model", phase="fixture-fit", trained_at_ms=(now+20)*1000)
+    await arena.db.record_human_training_consumption(merged, model_version="fixture-model", phase="fixture-fit", trained_at_ms=(now+20)*1000)
+    ledger = await arena.db.list_human_training_consumption()
+    assert len(ledger) == human_count
+    assert {r["intervention_id"] for r in ledger} == {r["human_intervention_id"] for r in data["rows"] if r["human_intervention_id"]}
+    assert all(r["dataset_id"] == merged["dataset_id"] for r in ledger)
+    await arena.db.close()
+    await arena.db.connect()
+    assert await arena.db.list_human_training_consumption() == ledger
